@@ -1,0 +1,95 @@
+# Pre-commit hooks for Rommie
+# Install: pip install pre-commit && pre-commit install
+# Run: pre-commit run --all-files
+
+repos:
+  # Ruff - Fast Python linter/formatter (replaces black, isort, flake8, etc.)
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.5.0
+    hooks:
+      - id: ruff
+        args: [--fix, --exit-non-zero-on-fix]
+        types_or: [python, pyi]
+      - id: ruff-format
+        types_or: [python, pyi]
+
+  # MyPy - Static type checking
+  - repo: https://github.com/pre-commit/mirrors-mypy
+    rev: v1.10.0
+    hooks:
+      - id: mypy
+        additional_dependencies: [
+          "sqlalchemy>=2.0.30",
+          "fastapi>=0.110.0",
+          "pydantic>=2.7.0",
+          "pydantic-settings>=2.3.0",
+          "valkey>=7.2.0",
+          "celery>=5.4.0",
+          "authlib>=1.3.0",
+          "httpx>=0.27.0",
+          "apprise>=1.6.0",
+          "python-jose[cryptography]>=3.3.0",
+          "passlib[bcrypt]>=1.7.4",
+          "itsdangerous>=2.1.0",
+          "tenacity>=8.2.0",
+          "xxhash>=3.4.0",
+        ]
+        types_or: [python, pyi]
+        exclude: ^(alembic|scripts|tests|web)/
+
+  # Bandit - Security linting
+  - repo: https://github.com/PyCQA/bandit
+    rev: 1.7.8
+    hooks:
+      - id: bandit
+        args: [-r, src/rommie, -ll, --skip, B101,B601]
+        types: [python]
+
+  # Check for merge conflicts
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v4.6.0
+    hooks:
+      - id: check-merge-conflict
+      - id: check-yaml
+      - id: check-toml
+      - id: check-json
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+      - id: mixed-line-ending
+        args: [--fix=lf]
+
+  # Dockerfile linting
+  - repo: https://github.com/hadolint/hadolint
+    rev: v2.12.0
+    hooks:
+      - id: hadolint
+        files: ^docker/
+
+  # Shell script linting
+  - repo: https://github.com/shellcheck-py/shellcheck-py
+    rev: v0.10.0
+    hooks:
+      - id: shellcheck
+        files: ^scripts/
+
+  # Secret detection
+  - repo: https://github.com/Yelp/detect-secrets
+    rev: v1.5.0
+    hooks:
+      - id: detect-secrets
+        args: [--baseline, .secrets.baseline]
+        exclude: ^(.secrets.baseline|tests/|web/)
+
+  # Python packaging validation
+  - repo: https://github.com/pypa/validate-pyproject
+    rev: v0.13
+    hooks:
+      - id: validate-pyproject
+
+  # Conventional commits
+  - repo: https://github.com/compilerla/conventional-pre-commit
+    rev: v4.0.0
+    hooks:
+      - id: conventional-pre-commit
+        stages: [commit-msg]
+        args: [--types, "feat,fix,docs,style,refactor,test,chore,perf,ci,build,revert"]

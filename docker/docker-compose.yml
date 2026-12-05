@@ -1,0 +1,242 @@
+# Production Docker Compose for Rommie
+# Usage: docker compose -f docker/docker-compose.yml up -d
+# For development, use: docker compose -f docker/docker-compose.yml -f docker/docker-compose.dev.yml up -d
+
+version: '3.8'
+
+services:
+  # ------------------------------------------------------------
+  # PostgreSQL Database
+  # ------------------------------------------------------------
+  postgres:
+    image: postgres:16-alpine
+    container_name: rommie-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-rommie}
+      POSTGRES_USER: ${POSTGRES_USER:-rommie}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - ./data/postgres:/var/lib/postgresql/data
+    networks:
+      - rommie-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-rommie} -d ${POSTGRES_DB:-rommie}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+        reservations:
+          memory: 256M
+
+  # ------------------------------------------------------------
+  # Valkey (Redis-compatible cache & queue broker)
+  # ------------------------------------------------------------
+  valkey:
+    image: valkey/valkey:8-alpine
+    container_name: rommie-valkey
+    restart: unless-stopped
+    command: >
+      valkey-server
+      --appendonly yes
+      --maxmemory 256mb
+      --maxmemory-policy allkeys-lru
+      --save 900 1
+      --save 300 10
+      --save 60 10000
+    volumes:
+      - ./data/valkey:/data
+    networks:
+      - rommie-network
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+        reservations:
+          memory: 256M
+
+  # ------------------------------------------------------------
+  # qBittorrent (for Minerva torrent downloads)
+  # ------------------------------------------------------------
+  qbittorrent:
+    image: lscr.io/linuxserver/qbittorrent:latest
+    container_name: rommie-qbittorrent
+    restart: unless-stopped
+    environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      TZ: ${TZ:-UTC}
+      WEBUI_PORT: 8080
+      QBITTORRENT_WEBUI_USERNAME: ${QBITTORRENT_USER:-admin}
+      QBITTORRENT_WEBUI_PASSWORD: ${QBITTORRENT_PASS:-admin}
+    ports:
+      - "8080:8080"
+      - "6881:6881"
+      - "6881:6881/udp"
+    volumes:
+      - ./data/qbittorrent:/config
+      - ./downloads/torrents:/downloads
+    networks:
+      - rommie-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/api/v2/app/version"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+        reservations:
+          memory: 512M
+
+  # ------------------------------------------------------------
+  # Rommie API Server
+  # ------------------------------------------------------------
+  rommie-api:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.api
+    container_name: rommie-api
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      - ROMMIE_CONFIG_PATH=/config/config.toml
+      - ROMMIE_DATABASE__URL=postgresql+asyncpg://${POSTGRES_USER:-rommie}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-rommie}
+      - ROMMIE_VALKEY__URL=valkey://valkey:6379
+      - ROMMIE_CELERY__BROKER_URL=valkey://valkey:6379/1
+      - ROMMIE_CELERY__RESULT_BACKEND=valkey://valkey:6379/2
+      - ROMMIE_ROMM__URL=${ROMM_URL:-http://romm:8080}
+      - ROMMIE_ROMM__API_KEY=${ROMM_API_KEY}
+      - ROMMIE_ROMM__LIBRARY_PATH=/roms
+      - ROMMIE_DOWNLOADS__STAGING_PATH=/downloads/staging
+      - ROMMIE_SOURCES__LOLROMS__ENABLED=${LOLROMS_ENABLED:-false}
+      - ROMMIE_SOURCES__MINERVA__ENABLED=${MINERVA_ENABLED:-false}
+      - ROMMIE_SOURCES__MINERVA__QBITTORRENT_URL=http://qbittorrent:8080
+      - ROMMIE_SOURCES__MINERVA__QBITTORRENT_USER=${QBITTORRENT_USER:-admin}
+      - ROMMIE_SOURCES__MINERVA__QBITTORRENT_PASS=${QBITTORRENT_PASS:-admin}
+      - ROMMIE_AUTH__MODE=${AUTH_MODE:-multi}
+      - ROMMIE_AUTH__ADMIN_API_KEY=${ADMIN_API_KEY}
+      - ROMMIE_AUTH__OIDC__ISSUER=${OIDC_ISSUER}
+      - ROMMIE_AUTH__OIDC__CLIENT_ID=${OIDC_CLIENT_ID}
+      - ROMMIE_AUTH__OIDC__CLIENT_SECRET=${OIDC_CLIENT_SECRET}
+      - ROMMIE_AUTH__OIDC__PROVIDER=${OIDC_PROVIDER:-pocketid}
+      - ROMMIE_AUTH__SESSION__SECRET=${SESSION_SECRET}
+    volumes:
+      - ./config:/config:ro
+      - ${ROMM_LIBRARY_PATH:-/mnt/roms}:/roms:ro
+      - ./downloads:/downloads
+      - ./data:/data
+    networks:
+      - rommie-network
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+        reservations:
+          memory: 512M
+
+  # ------------------------------------------------------------
+  # Rommie Celery Worker
+  # ------------------------------------------------------------
+  rommie-worker:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.worker
+    container_name: rommie-worker
+    restart: unless-stopped
+    environment:
+      - ROMMIE_CONFIG_PATH=/config/config.toml
+      - ROMMIE_DATABASE__URL=postgresql+asyncpg://${POSTGRES_USER:-rommie}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-rommie}
+      - ROMMIE_VALKEY__URL=valkey://valkey:6379
+      - ROMMIE_CELERY__BROKER_URL=valkey://valkey:6379/1
+      - ROMMIE_CELERY__RESULT_BACKEND=valkey://valkey:6379/2
+      - ROMMIE_ROMM__URL=${ROMM_URL:-http://romm:8080}
+      - ROMMIE_ROMM__API_KEY=${ROMM_API_KEY}
+      - ROMMIE_ROMM__LIBRARY_PATH=/roms
+      - ROMMIE_DOWNLOADS__STAGING_PATH=/downloads/staging
+      - ROMMIE_SOURCES__MINERVA__QBITTORRENT_URL=http://qbittorrent:8080
+      - CELERY_CONCURRENCY=${DOWNLOAD_CONCURRENCY:-1}
+    volumes:
+      - ./config:/config:ro
+      - ${ROMM_LIBRARY_PATH:-/mnt/roms}:/roms:rw
+      - ./downloads:/downloads
+      - ./data:/data
+    networks:
+      - rommie-network
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      qbittorrent:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+        reservations:
+          memory: 1G
+
+  # ------------------------------------------------------------
+  # Rommie Celery Beat (Scheduler)
+  # ------------------------------------------------------------
+  rommie-beat:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.beat
+    container_name: rommie-beat
+    restart: unless-stopped
+    environment:
+      - ROMMIE_CONFIG_PATH=/config/config.toml
+      - ROMMIE_DATABASE__URL=postgresql+asyncpg://${POSTGRES_USER:-rommie}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-rommie}
+      - ROMMIE_VALKEY__URL=valkey://valkey:6379
+      - ROMMIE_CELERY__BROKER_URL=valkey://valkey:6379/1
+      - ROMMIE_CELERY__RESULT_BACKEND=valkey://valkey:6379/2
+      - ROMMIE_ROMM__URL=${ROMM_URL:-http://romm:8080}
+      - ROMMIE_ROMM__API_KEY=${ROMM_API_KEY}
+      - ROMMIE_ROMM__LIBRARY_PATH=/roms
+    volumes:
+      - ./config:/config:ro
+      - ./data:/data
+    networks:
+      - rommie-network
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+        reservations:
+          memory: 128M
+
+networks:
+  rommie-network:
+    driver: bridge
+    name: rommie-network

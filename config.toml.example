@@ -1,0 +1,109 @@
+# Rommie Configuration
+# Copy this file to config.toml and adjust values
+# All values can be overridden via environment variables:
+# ROMMIE_SECTION__SUBSECTION__KEY=value
+
+[app]
+name = "Rommie"
+env = "production"
+base_url = "https://rommie.example.com"
+data_dir = "/data"
+log_level = "INFO"
+log_format = "json"
+
+[auth]
+mode = "multi"  # "single" | "multi"
+admin_api_key = ""  # Required for single mode
+
+[auth.oidc]
+issuer = "https://auth.example.com"
+client_id = "rommie"
+client_secret = ""
+scopes = ["openid", "profile", "email", "groups"]
+admin_groups = ["rommie-admins", "administrators"]
+user_groups = ["rommie-users", "users"]
+provider = "pocketid"  # pocketid | authentik | authelia | generic
+redirect_uri = "https://rommie.example.com/auth/callback"
+
+[auth.session]
+secret = ""  # Generate with: openssl rand -hex 32
+ttl_days = 30
+cookie_name = "rommie_session"
+
+[romm]
+url = "http://romm:8080"
+api_key = ""
+library_path = "/roms"
+sync_on_startup = true
+sync_cron = "0 3 * * *"  # Daily at 3am (CRON expression)
+
+[search]
+playmatch_api_key = ""
+playmatch_api_url = "https://api.playmatch.io/v1"
+hasheous_api_key = ""
+hasheous_api_url = "https://api.hasheous.com/v1"
+cache_ttl_days = 30
+
+[sources]
+# All sources DISABLED by default - enable individually
+
+[sources.lolroms]
+base_url = "https://lolroms.com"
+rate_limit = 0.5
+enabled = false
+
+[sources.minerva]
+base_url = "https://minerva-archive.com"
+qbittorrent_url = "http://qbittorrent:8080"
+qbittorrent_user = "admin"
+qbittorrent_pass = "admin"
+qbittorrent_category = "rommie"
+qbittorrent_save_path = "/downloads/torrents"
+use_hardlinks = true
+enabled = false
+
+[downloads]
+staging_path = "/downloads/staging"
+max_concurrent = 1
+chunk_size = 1048576
+timeout_seconds = 3600
+retry_attempts = 3
+retry_delay_seconds = 30
+
+[valkey]
+url = "valkey://valkey:6379"
+key_prefix = "rommie:"
+
+[database]
+url = "postgresql+asyncpg://rommie:password@postgres:5432/rommie"
+pool_size = 10
+max_overflow = 20
+
+[celery]
+broker_url = "valkey://valkey:6379/1"
+result_backend = "valkey://valkey:6379/2"
+task_serializer = "json"
+result_serializer = "json"
+timezone = "UTC"
+beat_schedule = {}
+
+[apprise]
+# Apprise URLs for notifications (see https://github.com/caronc/apprise)
+# Example Discord: "discord://webhook_id/webhook_token"
+# Example Email: "mailto://user:pass@smtp.gmail.com?to=admin@example.com"
+# Example Webhook: "webhook://host/path?method=POST&format=json"
+urls = []
+# Per-event overrides (optional):
+# request_approved = ["discord://..."]
+# download_completed = ["mailto://..."]
+
+[dat_naming]
+enabled = true
+default_source = "no-intro"  # no-intro | redump | tosec
+# Per-console overrides:
+# nes = "no-intro"
+# snes = "no-intro"
+# n64 = "no-intro"
+# ps1 = "redump"
+# ps2 = "redump"
+# genesis = "no-intro"

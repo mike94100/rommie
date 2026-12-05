@@ -1,0 +1,59 @@
+"""Download Request API schemas."""
+
+from typing import Any
+from datetime import datetime
+from pydantic import BaseModel, ConfigDict, Field
+from uuid import UUID
+
+
+class RequestCreate(BaseModel):
+    """Create download request."""
+    model_config = ConfigDict(from_attributes=True)
+    
+    game_id: str | None = None
+    game_name: str = Field(..., min_length=1, max_length=255)
+    game_console: str = Field(..., min_length=1, max_length=100)
+    game_hashes: dict[str, str] = Field(default_factory=dict)
+    source_id: str | None = None
+    priority: int = Field(5, ge=1, le=10)
+
+
+class RequestUpdate(BaseModel):
+    """Update download request (admin)."""
+    model_config = ConfigDict(from_attributes=True)
+    
+    status: str | None = None  # APPROVED | DENIED
+    priority: int | None = Field(None, ge=1, le=10)
+    admin_notes: str | None = None
+
+
+class RequestResponse(BaseModel):
+    """Download request response."""
+    model_config = ConfigDict(from_attributes=True)
+    
+    id: UUID
+    user_id: UUID
+    game_id: str | None
+    game_name: str
+    game_console: str
+    game_hashes: dict[str, str]
+    source_id: str | None
+    source_url: str | None
+    status: str
+    priority: int
+    requested_at: datetime
+    approved_at: datetime | None
+    approved_by: UUID | None
+    completed_at: datetime | None
+    error_message: str | None
+    celery_task_id: str | None
+
+
+class RequestListResponse(BaseModel):
+    """Paginated request list."""
+    model_config = ConfigDict(from_attributes=True)
+    
+    total: int
+    limit: int
+    offset: int
+    requests: list[RequestResponse]

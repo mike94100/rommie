@@ -1,0 +1,74 @@
+import { Routes, Route, Navigate } from 'react-router-dom'
+import { useAuth } from './hooks/useAuth'
+import { Layout } from './components/Layout'
+import { LandingPage } from './pages/LandingPage'
+import { SearchPage } from './pages/SearchPage'
+import { GameDetailPage } from './pages/GameDetailPage'
+import { LibraryPage } from './pages/LibraryPage'
+import { RequestsPage } from './pages/RequestsPage'
+import { RequestDetailPage } from './pages/RequestDetailPage'
+import { DownloadsPage } from './pages/DownloadsPage'
+import { SourcesPage } from './pages/SourcesPage'
+import { SettingsPage } from './pages/SettingsPage'
+import { LoginPage } from './pages/LoginPage'
+import { CallbackPage } from './pages/CallbackPage'
+import { LoadingSpinner } from './components/ui/LoadingSpinner'
+
+function PrivateRoute({ children, adminOnly = false }: { children: React.ReactNode; adminOnly?: boolean }) {
+  const { user, loading } = useAuth()
+  
+  if (loading) {
+    return (
+      <div className="flex items-center justify-center min-h-screen">
+        <LoadingSpinner size="lg" />
+      </div>
+    )
+  }
+  
+  if (!user) {
+    return <Navigate to="/auth/login" replace />
+  }
+  
+  if (adminOnly && user.role !== 'admin') {
+    return <Navigate to="/" replace />
+  }
+  
+  return <>{children}</>
+}
+
+function App() {
+  return (
+    <Routes>
+      <Route path="/" element={<LandingPage />} />
+      <Route path="/search" element={
+        <PrivateRoute><SearchPage /></PrivateRoute>
+      } />
+      <Route path="/game/:id" element={
+        <PrivateRoute><GameDetailPage /></PrivateRoute>
+      } />
+      <Route path="/library" element={
+        <PrivateRoute><LibraryPage /></PrivateRoute>
+      } />
+      <Route path="/requests" element={
+        <PrivateRoute><RequestsPage /></PrivateRoute>
+      } />
+      <Route path="/requests/:id" element={
+        <PrivateRoute><RequestDetailPage /></PrivateRoute>
+      } />
+      <Route path="/downloads" element={
+        <PrivateRoute adminOnly><DownloadsPage /></PrivateRoute>
+      } />
+      <Route path="/sources" element={
+        <PrivateRoute adminOnly><SourcesPage /></PrivateRoute>
+      } />
+      <Route path="/settings" element={
+        <PrivateRoute adminOnly><SettingsPage /></PrivateRoute>
+      } />
+      <Route path="/auth/login" element={<LoginPage />} />
+      <Route path="/auth/callback" element={<CallbackPage />} />
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
+  )
+}
+
+export default App

@@ -1,0 +1,74 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Distribution / packaging
+dist/
+build/
+*.egg-info/
+*.whl
+
+# Configuration
+.env
+.env.local
+.env.*.local
+config.toml
+*.toml.local
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+logs/
+
+# Database
+*.db
+*.sqlite
+*.sqlite3
+data/postgres/
+data/valkey/
+data/qbittorrent/
+
+# Downloads
+downloads/
+
+# Test artifacts
+.coverage
+htmlcov/
+.pytest_cache/
+.tox/
+.mypy_cache/
+.ruff_cache/
+
+# Docker
+docker-compose.override.yml
+
+# CI/CD
+.github/workflows/*.yml.local
+
+# Generated
+src/rommie/api/openapi.json
+web/node_modules/
+web/dist/
+web/.vite/
+
+# Temporary
+tmp/
+temp/
+*.tmp

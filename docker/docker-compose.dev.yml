@@ -1,0 +1,143 @@
+# Development Docker Compose Override for Rommie
+# Usage: docker compose -f docker/docker-compose.yml -f docker/docker-compose.dev.yml up -d
+
+version: '3.8'
+
+services:
+  # ------------------------------------------------------------
+  # Rommie API Server (Development)
+  # ------------------------------------------------------------
+  rommie-api:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.api
+    command: >
+      uvicorn rommie.main:app
+      --host 0.0.0.0
+      --port 8000
+      --reload
+      --reload-dir /app/src
+    environment:
+      - ROMMIE_APP__ENV=development
+      - ROMMIE_APP__LOG_LEVEL=DEBUG
+      - ROMMIE_APP__LOG_FORMAT=pretty
+    volumes:
+      - ../src:/app/src:ro
+      - ../alembic:/app/alembic:ro
+      - ../pyproject.toml:/app/pyproject.toml:ro
+
+  # ------------------------------------------------------------
+  # Rommie Celery Worker (Development)
+  # ------------------------------------------------------------
+  rommie-worker:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.worker
+    command: >
+      celery -A rommie.celery_app:celery_app worker
+      --loglevel=debug
+      --concurrency=${CELERY_CONCURRENCY:-1}
+      --queues=downloads,romm_sync,source_health,notifications,cleanup
+    environment:
+      - ROMMIE_APP__ENV=development
+      - ROMMIE_APP__LOG_LEVEL=DEBUG
+      - ROMMIE_APP__LOG_FORMAT=pretty
+    volumes:
+      - ../src:/app/src:ro
+      - ../alembic:/app/alembic:ro
+
+  # ------------------------------------------------------------
+  # Rommie Celery Beat (Development)
+  # ------------------------------------------------------------
+  rommie-beat:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.beat
+    command: >
+      celery -A rommie.celery_app:celery_app beat
+      --loglevel=debug
+      --scheduler=celery.beat.PersistentScheduler
+      --schedule=/data/celerybeat-schedule
+    environment:
+      - ROMMIE_APP__ENV=development
+      - ROMMIE_APP__LOG_LEVEL=DEBUG
+      - ROMMIE_APP__LOG_FORMAT=pretty
+    volumes:
+      - ../src:/app/src:ro
+      - ../alembic:/app/alembic:ro
+
+  # ------------------------------------------------------------
+  # Frontend Development Server
+  # ------------------------------------------------------------
+  frontend:
+    build:
+      context: ../web
+      dockerfile: Dockerfile.dev
+    container_name: rommie-frontend
+    restart: unless-stopped
+    ports:
+      - "5173:5173"
+    environment:
+      - VITE_API_URL=http://localhost:8000
+    volumes:
+      - ../web:/app
+      - /app/node_modules
+    networks:
+      - rommie-network
+    depends_on:
+      - rommie-api
+
+  # ------------------------------------------------------------
+  # pgAdmin (Database Management)
+  # ------------------------------------------------------------
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    container_name: rommie-pgadmin
+    restart: unless-stopped
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL:-admin@rommie.local}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD:-admin}
+      PGADMIN_CONFIG_SERVER_MODE: "False"
+    ports:
+      - "5050:80"
+    volumes:
+      - ./data/pgadmin:/var/lib/pgadmin
+    networks:
+      - rommie-network
+    depends_on:
+      - postgres
+    profiles:
+      - tools
+
+  # ------------------------------------------------------------
+  # Valkey Commander (Cache Management)
+  # ------------------------------------------------------------
+  valkey-commander:
+    image: valkey/valkey-commander:latest
+    container_name: rommie-valkey-commander
+    restart: unless-stopped
+    environment:
+      REDIS_HOSTS: "local:valkey:6379"
+    ports:
+      - "8081:8081"
+    networks:
+      - rommie-network
+    depends_on:
+      - valkey
+    profiles:
+      - tools
+
+  # ------------------------------------------------------------
+  # Mailhog (Email Testing)
+  # ------------------------------------------------------------
+  mailhog:
+    image: mailhog/mailhog:latest
+    container_name: rommie-mailhog
+    restart: unless-stopped
+    ports:
+      - "1025:1025"  # SMTP
+      - "8025:8025"  # Web UI
+    networks:
+      - rommie-network
+    profiles:
+      - tools

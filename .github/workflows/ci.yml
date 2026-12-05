@@ -1,0 +1,476 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+  workflow_dispatch:
+
+env:
+  PYTHON_VERSION: "3.12"
+  POETRY_VERSION: "1.8.3"
+
+jobs:
+  # ============================================================
+  # Linting & Type Checking
+  # ============================================================
+  lint-and-type:
+    name: Lint & Type Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: poetry
+
+      - name: Install Poetry
+        uses: snok/install-poetry@v1
+        with:
+          version: ${{ env.POETRY_VERSION }}
+          virtualenvs-create: true
+          virtualenvs-in-project: true
+
+      - name: Install dependencies
+        run: poetry install --with dev --no-interaction
+
+      - name: Run Ruff (lint)
+        run: poetry run ruff check src/ tests/
+
+      - name: Run Ruff (format check)
+        run: poetry run ruff format --check src/ tests/
+
+      - name: Run MyPy
+        run: poetry run mypy src/rommie
+
+      - name: Run Bandit (security)
+        run: poetry run bandit -r src/rommie -ll --skip B101,B601
+
+      - name: Validate pyproject.toml
+        run: poetry run validate-pyproject
+
+  # ============================================================
+  # Unit Tests
+  # ============================================================
+  unit-tests:
+    name: Unit Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: poetry
+
+      - name: Install Poetry
+        uses: snok/install-poetry@v1
+        with:
+          version: ${{ env.POETRY_VERSION }}
+          virtualenvs-create: true
+          virtualenvs-in-project: true
+
+      - name: Install dependencies
+        run: poetry install --with dev --no-interaction
+
+      - name: Run unit tests
+        run: poetry run pytest tests/unit -v --tb=short --cov=src/rommie --cov-report=xml --cov-report=term-missing
+        env:
+          ROMMIE_CONFIG_PATH: /dev/null  # Use env vars only for tests
+          ROMMIE_APP__ENV: test
+          ROMMIE_DATABASE__URL: sqlite+aiosqlite:///:memory:
+          ROMMIE_VALKEY__URL: valkey://localhost:6379/0
+          ROMMIE_CELERY__BROKER_URL: valkey://localhost:6379/1
+          ROMMIE_CELERY__RESULT_BACKEND: valkey://localhost:6379/2
+
+      - name: Upload coverage
+        uses: codecov/codecov-action@v4
+        with:
+          files: ./coverage.xml
+          flags: unit
+          fail_ci_if_error: false
+
+  # ============================================================
+  # Integration Tests (with testcontainers)
+  # ============================================================
+  integration-tests:
+    name: Integration Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: rommie
+          POSTGRES_USER: rommie
+          POSTGRES_PASSWORD: testpass
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U rommie -d rommie"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports: [6379:6379]
+        options: >-
+          --health-cmd "valkey-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: poetry
+
+      - name: Install Poetry
+        uses: snok/install-poetry@v1
+        with:
+          version: ${{ env.POETRY_VERSION }}
+          virtualenvs-create: true
+          virtualenvs-in-project: true
+
+      - name: Install dependencies
+        run: poetry install --with dev --no-interaction
+
+      - name: Wait for services
+        run: |
+          sleep 5
+          pg_isready -h localhost -p 5432 -U rommie -d rommie
+          valkey-cli -h localhost -p 6379 ping
+
+      - name: Run migrations
+        run: poetry run alembic upgrade head
+        env:
+          ROMMIE_DATABASE__URL: postgresql+asyncpg://rommie:testpass@localhost:5432/rommie
+
+      - name: Run integration tests
+        run: poetry run pytest tests/integration -v --tb=short --cov=src/rommie --cov-append --cov-report=xml
+        env:
+          ROMMIE_CONFIG_PATH: /dev/null
+          ROMMIE_APP__ENV: test
+          ROMMIE_DATABASE__URL: postgresql+asyncpg://rommie:testpass@localhost:5432/rommie
+          ROMMIE_VALKEY__URL: valkey://localhost:6379/0
+          ROMMIE_CELERY__BROKER_URL: valkey://localhost:6379/1
+          ROMMIE_CELERY__RESULT_BACKEND: valkey://localhost:6379/2
+          ROMMIE_ROMM__URL: http://localhost:8080
+          ROMMIE_ROMM__API_KEY: test
+
+      - name: Upload coverage
+        uses: codecov/codecov-action@v4
+        with:
+          files: ./coverage.xml
+          flags: integration
+          fail_ci_if_error: false
+
+  # ============================================================
+  # Frontend Tests
+  # ============================================================
+  frontend-tests:
+    name: Frontend Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: ./web
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "pnpm"
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Install pnpm
+        run: corepack enable pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run lint
+        run: pnpm run lint
+
+      - name: Run type check
+        run: pnpm run typecheck
+
+      - name: Run unit tests
+        run: pnpm run test:unit --coverage
+
+      - name: Build
+        run: pnpm run build
+
+  # ============================================================
+  # E2E Tests (requires full stack)
+  # ============================================================
+  e2e-tests:
+    name: E2E Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [lint-and-type, unit-tests, integration-tests, frontend-tests]
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: rommie
+          POSTGRES_USER: rommie
+          POSTGRES_PASSWORD: testpass
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U rommie -d rommie"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+      valkey:
+        image: valkey/valkey:8-alpine
+        ports: [6379:6379]
+        options: >-
+          --health-cmd "valkey-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: poetry
+
+      - name: Install Poetry
+        uses: snok/install-poetry@v1
+        with:
+          version: ${{ env.POETRY_VERSION }}
+          virtualenvs-create: true
+          virtualenvs-in-project: true
+
+      - name: Install backend dependencies
+        run: poetry install --with dev --no-interaction
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "pnpm"
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Install pnpm
+        run: corepack enable pnpm
+
+      - name: Install frontend dependencies
+        working-directory: ./web
+        run: pnpm install --frozen-lockfile
+
+      - name: Build frontend
+        working-directory: ./web
+        run: pnpm run build
+
+      - name: Start services
+        run: |
+          docker compose -f docker/docker-compose.yml up -d postgres valkey
+          sleep 10
+
+      - name: Run migrations
+        run: poetry run alembic upgrade head
+        env:
+          ROMMIE_DATABASE__URL: postgresql+asyncpg://rommie:testpass@localhost:5432/rommie
+
+      - name: Start API
+        run: |
+          poetry run uvicorn rommie.main:app --host 0.0.0.0 --port 8000 &
+          sleep 5
+          curl -f http://localhost:8000/api/health
+        env:
+          ROMMIE_CONFIG_PATH: /dev/null
+          ROMMIE_APP__ENV: test
+          ROMMIE_DATABASE__URL: postgresql+asyncpg://rommie:testpass@localhost:5432/rommie
+          ROMMIE_VALKEY__URL: valkey://localhost:6379/0
+          ROMMIE_CELERY__BROKER_URL: valkey://localhost:6379/1
+          ROMMIE_CELERY__RESULT_BACKEND: valkey://localhost:6379/2
+          ROMMIE_AUTH__MODE: single
+          ROMMIE_AUTH__ADMIN_API_KEY: test-key
+
+      - name: Install Playwright
+        working-directory: ./web
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Run E2E tests
+        working-directory: ./web
+        run: pnpm run test:e2e
+        env:
+          PLAYWRIGHT_BASE_URL: http://localhost:8000
+
+      - name: Upload E2E artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: web/playwright-report/
+          retention-days: 7
+
+  # ============================================================
+  # Docker Build
+  # ============================================================
+  docker-build:
+    name: Docker Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: [lint-and-type, unit-tests, integration-tests]
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build API image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: docker/Dockerfile.api
+          push: false
+          load: true
+          tags: rommie-api:test
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build Worker image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: docker/Dockerfile.worker
+          push: false
+          load: true
+          tags: rommie-worker:test
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build Beat image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: docker/Dockerfile.beat
+          push: false
+          load: true
+          tags: rommie-beat:test
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Test docker-compose
+        run: |
+          docker compose -f docker/docker-compose.yml config --quiet
+
+  # ============================================================
+  # Release
+  # ============================================================
+  release:
+    name: Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [lint-and-type, unit-tests, integration-tests, frontend-tests, docker-build]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: poetry
+
+      - name: Install Poetry
+        uses: snok/install-poetry@v1
+        with:
+          version: ${{ env.POETRY_VERSION }}
+
+      - name: Get version
+        id: version
+        run: |
+          VERSION=$(poetry version -s)
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.version }}
+          name: Release v${{ steps.version.outputs.version }}
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push API
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: docker/Dockerfile.api
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository }}/api:${{ steps.version.outputs.version }}
+            ghcr.io/${{ github.repository }}/api:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build and push Worker
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: docker/Dockerfile.worker
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository }}/worker:${{ steps.version.outputs.version }}
+            ghcr.io/${{ github.repository }}/worker:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build and push Beat
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: docker/Dockerfile.beat
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository }}/beat:${{ steps.version.outputs.version }}
+            ghcr.io/${{ github.repository }}/beat:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
