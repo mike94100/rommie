@@ -4,27 +4,33 @@ A FastAPI application for managing game ROM files with RomM integration,
 external search APIs, and download sources.
 """
 
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, Request
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
-from prometheus_fastapi_instrumentator import Instrumentator
-import structlog
+from pathlib import Path
 
-from rommie.config import get_settings, reload_settings
-from rommie.database import db, get_db_session
+import structlog
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from prometheus_fastapi_instrumentator import Instrumentator
+from starlette.middleware.sessions import SessionMiddleware
+
 from rommie.api.v1 import (
-    health,
+    admin,
     auth,
+    downloads,
+    health,
+    library,
     public,
     search,
-    library,
-    requests as requests_router,
-    downloads,
     sources,
-    admin,
 )
-
+from rommie.api.v1 import (
+    requests as requests_router,
+)
+from rommie.config import get_settings
+from rommie.database import db
+from rommie.utils.logging import install_log_buffer
 
 # Configure structured logging
 structlog.configure(
@@ -44,33 +50,45 @@ structlog.configure(
     wrapper_class=structlog.stdlib.BoundLogger,
     cache_logger_on_first_use=True,
 )
+install_log_buffer()
 
 logger = structlog.get_logger(__name__)
 
 
 @asynccontextmanager
-async def lifespan(app: FastAPI):
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     """Application lifespan manager."""
     settings = get_settings()
-    
+
     logger.info("Starting Rommie", version="0.1.0", env=settings.app.env)
-    
+
     # Initialize database
     db.initialize()
     logger.info("Database initialized")
-    
+
     # Create tables if needed (dev only)
     if settings.app.env == "development":
         await db.create_tables()
         logger.info("Database tables created")
-    
+
     # Startup tasks
     if settings.romm.sync_on_startup:
         logger.info("RomM sync on startup enabled")
-        # TODO: Trigger initial sync via Celery
-    
+        try:
+            from rommie.celery_app import celery_app
+
+            celery_app.send_task(
+                "rommie.tasks.romm_sync.romm_full_sync_task",
+                args=["startup"],
+                queue="romm_sync",
+            )
+        except Exception as e:
+            # Broker may not be reachable yet; the API must still come up and
+            # the scheduled beat sync will retry on its next run.
+            logger.warning("Could not queue startup RomM sync", error=str(e))
+
     yield
-    
+
     # Shutdown
     logger.info("Shutting down Rommie")
     await db.close()
@@ -80,7 +98,7 @@ async def lifespan(app: FastAPI):
 def create_app() -> FastAPI:
     """Create and configure the FastAPI application."""
     settings = get_settings()
-    
+
     app = FastAPI(
         title="Rommie",
         description="Self-hosted ROM Management Application",
@@ -90,7 +108,18 @@ def create_app() -> FastAPI:
         openapi_url="/api/openapi.json" if settings.app.env != "production" else None,
         lifespan=lifespan,
     )
-    
+
+    # Session middleware (required by the OIDC login/callback handlers,
+    # which read/write request.session for PKCE state)
+    app.add_middleware(
+        SessionMiddleware,
+        secret_key=settings.auth.session.secret or "rommie-insecure-dev-secret-change-me",
+        session_cookie=settings.auth.session.cookie_name,
+        max_age=settings.auth.session.ttl_days * 86400,
+        same_site="lax",
+        https_only=settings.app.env == "production",
+    )
+
     # CORS middleware
     app.add_middleware(
         CORSMiddleware,
@@ -99,30 +128,80 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
-    
+
     # Prometheus metrics
     Instrumentator().instrument(app).expose(app, endpoint="/api/metrics")
-    
+
     # Global exception handler
     @app.exception_handler(Exception)
-    async def global_exception_handler(request: Request, exc: Exception):
+    async def global_exception_handler(request: Request, exc: Exception) -> JSONResponse:
         logger.exception("Unhandled exception", path=request.url.path, error=str(exc))
         return JSONResponse(
             status_code=500,
             content={"detail": "Internal server error"},
         )
-    
-    # Include routers
-    app.include_router(health.router, prefix="/api", tags=["Health"])
-    app.include_router(public.router, prefix="/api", tags=["Public"])
-    app.include_router(auth.router, prefix="/auth", tags=["Authentication"])
-    app.include_router(search.router, prefix="/api", tags=["Search"])
-    app.include_router(library.router, prefix="/api", tags=["Library"])
-    app.include_router(requests_router.router, prefix="/api", tags=["Requests"])
-    app.include_router(downloads.router, prefix="/api", tags=["Downloads"])
-    app.include_router(sources.router, prefix="/api", tags=["Sources"])
-    app.include_router(admin.router, prefix="/api", tags=["Admin"])
-    
+
+    # Manually include router routes (workaround for FastAPI 0.162.5 include_router bug)
+    from fastapi.routing import APIRoute
+
+    routers_to_include = [
+        (health.router, "/api"),
+        (public.router, "/api"),
+        (auth.router, "/auth"),
+        (search.router, "/api"),
+        (library.router, "/api"),
+        (requests_router.router, "/api"),
+        (downloads.router, "/api"),
+        (sources.router, "/api"),
+        (admin.router, "/api"),
+    ]
+
+    for router, prefix in routers_to_include:
+        for route in router.routes:
+            if isinstance(route, APIRoute):
+                # Create new route with prefixed path instead of modifying in place
+                new_path = prefix + route.path
+                new_route = APIRoute(
+                    path=new_path,
+                    endpoint=route.endpoint,
+                    methods=route.methods,
+                    name=route.name,
+                    response_model=route.response_model,
+                    status_code=route.status_code,
+                    tags=route.tags,
+                    dependencies=route.dependencies,
+                    summary=route.summary,
+                    description=route.description,
+                    response_description=route.response_description,
+                    responses=route.responses,
+                    deprecated=route.deprecated,
+                    operation_id=route.operation_id,
+                    include_in_schema=route.include_in_schema,
+                    callbacks=route.callbacks,
+                    openapi_extra=route.openapi_extra,
+                )
+                app.router.routes.append(new_route)
+
+    # SPA serving: in production the unified image ships the built web app at
+    # web/dist (see docker/Dockerfile) and the API serves it, so :8000 is the
+    # whole app. Disabled in test env (API-only tests get plain 404s) and when
+    # no build output exists (local backend-only development).
+    frontend_dist = Path(__file__).resolve().parents[2] / "web" / "dist"
+    if settings.app.env != "test" and (frontend_dist / "index.html").is_file():
+
+        @app.get("/{full_path:path}", include_in_schema=False)
+        async def serve_spa(full_path: str) -> FileResponse:
+            if full_path == "api" or full_path.startswith(("api/", "auth/", "docs", "redoc")):
+                raise HTTPException(status_code=404, detail="Not found")
+            candidate = (frontend_dist / full_path).resolve()
+            if (
+                full_path
+                and candidate.is_file()
+                and candidate.is_relative_to(frontend_dist.resolve())
+            ):
+                return FileResponse(candidate)
+            return FileResponse(frontend_dist / "index.html")
+
     return app
 
 
@@ -132,11 +211,11 @@ app = create_app()
 
 if __name__ == "__main__":
     import uvicorn
-    
+
     settings = get_settings()
     uvicorn.run(
         "rommie.main:app",
-        host="0.0.0.0",
+        host="127.0.0.1",  # local dev only; Docker runs uvicorn directly
         port=8000,
         reload=settings.app.env == "development",
         log_config=None,  # Use structlog

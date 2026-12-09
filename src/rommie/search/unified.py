@@ -1,23 +1,25 @@
 """Unified search combining multiple sources."""
 
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Any
-from enum import Enum
 
-from rommie.search.playmatch import PlaymatchClient, PlaymatchGame
 from rommie.search.hasheous import HasheousClient, HasheousGame
+from rommie.search.playmatch import PlaymatchClient, PlaymatchGame
 
 
-class MatchConfidence(str, Enum):
+class MatchConfidence(StrEnum):
     """Confidence level for search match."""
+
     EXACT = "exact"
     HIGH = "high"
     MEDIUM = "medium"
     LOW = "low"
 
 
-class MatchMethod(str, Enum):
+class MatchMethod(StrEnum):
     """How the match was made."""
+
     HASH = "hash"
     NAME_CONSOLE = "name+console"
     NAME = "name"
@@ -27,6 +29,7 @@ class MatchMethod(str, Enum):
 @dataclass
 class SearchResult:
     """Unified search result."""
+
     source: str  # "playmatch", "hasheous", "romm"
     confidence: MatchConfidence
     game: "GameMetadata"
@@ -37,6 +40,7 @@ class SearchResult:
 @dataclass
 class GameMetadata:
     """Unified game metadata."""
+
     name: str
     console: str
     region: str | None
@@ -46,7 +50,7 @@ class GameMetadata:
     genre: list[str]
     players: int | None
     description: str | None
-    hashes: dict[str, str | None]
+    hashes: dict[str, str]
     file_size: int | None
     cover_url: str | None
     screenshots: list[str]
@@ -57,11 +61,11 @@ class GameMetadata:
 
 class UnifiedSearch:
     """Unified search across multiple sources with result merging."""
-    
-    def __init__(self):
+
+    def __init__(self) -> None:
         self.playmatch = PlaymatchClient()
         self.hasheous = HasheousClient()
-    
+
     async def search_by_name(
         self,
         name: str,
@@ -70,7 +74,7 @@ class UnifiedSearch:
     ) -> list[SearchResult]:
         """Search by game name using Playmatch."""
         results = []
-        
+
         # Search Playmatch
         try:
             pm_results = await self.playmatch.search(name, console, limit)
@@ -78,25 +82,25 @@ class UnifiedSearch:
                 results.append(self._convert_playmatch(game))
         except Exception:
             pass  # Log error but continue
-        
+
         return results
-    
+
     async def search_by_hash(
         self,
         hashes: dict[str, str],
     ) -> list[SearchResult]:
         """Search by hash using Hasheous."""
         results = []
-        
+
         try:
             game = await self.hasheous.lookup_multiple(hashes)
             if game:
                 results.append(self._convert_hasheous(game))
         except Exception:
             pass  # Log error but continue
-        
+
         return results
-    
+
     async def search_unified(
         self,
         name: str | None = None,
@@ -106,22 +110,22 @@ class UnifiedSearch:
     ) -> list[SearchResult]:
         """Search across all sources and merge results."""
         all_results = []
-        
+
         # Hash-based search (highest confidence)
         if hashes:
             hash_results = await self.search_by_hash(hashes)
             all_results.extend(hash_results)
-        
+
         # Name-based search
         if name:
             name_results = await self.search_by_name(name, console, limit)
             all_results.extend(name_results)
-        
+
         # Merge and deduplicate
         merged = self._merge_results(all_results)
-        
+
         return merged[:limit]
-    
+
     def _convert_playmatch(self, game: PlaymatchGame) -> SearchResult:
         """Convert Playmatch game to unified format."""
         return SearchResult(
@@ -148,7 +152,7 @@ class UnifiedSearch:
             matched_by=MatchMethod.NAME_CONSOLE,
             metadata_providers=game.metadata_providers,
         )
-    
+
     def _convert_hasheous(self, game: HasheousGame) -> SearchResult:
         """Convert Hasheous game to unified format."""
         return SearchResult(
@@ -165,10 +169,14 @@ class UnifiedSearch:
                 players=game.players,
                 description=game.description,
                 hashes={
-                    "crc32": game.crc32,
-                    "md5": game.md5,
-                    "sha1": game.sha1,
-                    "sha256": game.sha256,
+                    algo: value
+                    for algo, value in {
+                        "crc32": game.crc32,
+                        "md5": game.md5,
+                        "sha1": game.sha1,
+                        "sha256": game.sha256,
+                    }.items()
+                    if value is not None
                 },
                 file_size=game.file_size,
                 cover_url=game.cover_url,
@@ -180,18 +188,18 @@ class UnifiedSearch:
             matched_by=MatchMethod.HASH,
             metadata_providers=game.metadata_providers,
         )
-    
+
     def _merge_results(self, results: list[SearchResult]) -> list[SearchResult]:
         """Merge and deduplicate results from multiple sources."""
         # Group by game name + console (case-insensitive)
         groups: dict[tuple[str, str], list[SearchResult]] = {}
-        
+
         for result in results:
             key = (result.game.name.lower(), result.game.console.lower())
             if key not in groups:
                 groups[key] = []
             groups[key].append(result)
-        
+
         merged = []
         for group_results in groups.values():
             # Sort by confidence (exact > high > medium > low)
@@ -202,22 +210,22 @@ class UnifiedSearch:
                 MatchConfidence.LOW: 3,
             }
             group_results.sort(key=lambda r: confidence_order.get(r.confidence, 99))
-            
+
             # Take the highest confidence result as base
             base = group_results[0]
-            
+
             # Merge metadata providers from all sources
             all_providers = {}
             for r in group_results:
                 all_providers.update(r.metadata_providers)
-            
+
             # Merge hashes
             all_hashes = {}
             for r in group_results:
                 for k, v in r.game.hashes.items():
                     if v and k not in all_hashes:
                         all_hashes[k] = v
-            
+
             # Create merged result
             merged_game = GameMetadata(
                 name=base.game.name,
@@ -237,24 +245,28 @@ class UnifiedSearch:
                 dat_name=base.game.dat_name,
                 dat_source=base.game.dat_source,
             )
-            
-            merged.append(SearchResult(
-                source=base.source,
-                confidence=base.confidence,
-                game=merged_game,
-                matched_by=base.matched_by,
-                metadata_providers=all_providers,
-            ))
-        
+
+            merged.append(
+                SearchResult(
+                    source=base.source,
+                    confidence=base.confidence,
+                    game=merged_game,
+                    matched_by=base.matched_by,
+                    metadata_providers=all_providers,
+                )
+            )
+
         return merged
-    
-    async def close(self):
+
+    async def close(self) -> None:
         """Close all clients."""
         await self.playmatch.close()
         await self.hasheous.close()
-    
-    async def __aenter__(self):
+
+    async def __aenter__(self) -> "UnifiedSearch":
         return self
-    
-    async def __aexit__(self, exc_type, exc_val, exc_tb):
+
+    async def __aexit__(
+        self, exc_type: type[BaseException] | None, exc_val: BaseException | None, exc_tb: Any
+    ) -> None:
         await self.close()

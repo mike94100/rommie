@@ -1,13 +1,16 @@
 """Public API schemas."""
 
+from datetime import datetime
 from typing import Any
-from pydantic import BaseModel, Field, ConfigDict
+
+from pydantic import BaseModel, ConfigDict
 
 
 class PublicConfigResponse(BaseModel):
     """Public configuration response."""
+
     model_config = ConfigDict(from_attributes=True)
-    
+
     app_name: str
     auth_mode: str
     enabled_sources: list[dict[str, str]]
@@ -15,22 +18,11 @@ class PublicConfigResponse(BaseModel):
     max_concurrent_downloads: int
 
 
-class SearchResponse(BaseModel):
-    """Search results response."""
-    model_config = ConfigDict(from_attributes=True)
-    
-    query: str
-    console: str | None
-    total: int
-    limit: int
-    offset: int
-    results: list[dict[str, Any]]
-
-
 class GameDetailResponse(BaseModel):
     """Detailed game information."""
+
     model_config = ConfigDict(from_attributes=True)
-    
+
     id: str
     name: str
     console: str
@@ -48,4 +40,4 @@ class GameDetailResponse(BaseModel):
     metadata_providers: dict[str, str]
     dat_name: str | None
     dat_source: str | None
-    last_synced: str | None
+    last_synced: datetime | None

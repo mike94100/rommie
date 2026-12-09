@@ -1,38 +1,37 @@
 """Session management."""
 
 import secrets
-from datetime import datetime, timedelta, timezone
-from typing import Any
-from uuid import UUID
+from datetime import UTC, datetime, timedelta
+from typing import Any, cast
 
-from sqlalchemy import select, delete
+from itsdangerous import BadSignature, SignatureExpired, TimestampSigner
+from sqlalchemy import CursorResult, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from itsdangerous import TimestampSigner, BadSignature, SignatureExpired
 
 from rommie.config import get_settings
-from rommie.models.user import User, Session
+from rommie.models.user import Session, User
 
 
 class SessionManager:
     """Session management with signed cookies."""
-    
-    def __init__(self):
+
+    def __init__(self) -> None:
         self.settings = get_settings()
         self.signer = TimestampSigner(self.settings.auth.session.secret)
-    
+
     def create_session_id(self) -> str:
         """Create a new session ID."""
         return secrets.token_urlsafe(32)
-    
+
     def sign_session_id(self, session_id: str) -> str:
         """Sign session ID for cookie."""
         return self.signer.sign(session_id.encode()).decode()
-    
+
     def unsign_session_id(self, signed: str, max_age: int | None = None) -> str:
         """Unsign and verify session ID."""
         max_age = max_age or (self.settings.auth.session.ttl_days * 86400)
         return self.signer.unsign(signed.encode(), max_age=max_age).decode()
-    
+
     async def create_session(
         self,
         user: User,
@@ -42,8 +41,8 @@ class SessionManager:
     ) -> str:
         """Create a new session."""
         session_id = self.create_session_id()
-        expires_at = datetime.now(timezone.utc) + timedelta(days=self.settings.auth.session.ttl_days)
-        
+        expires_at = datetime.now(UTC) + timedelta(days=self.settings.auth.session.ttl_days)
+
         db_session = Session(
             id=session_id,
             user_id=user.id,
@@ -52,12 +51,12 @@ class SessionManager:
             user_agent=request.headers.get("user-agent", "unknown"),
             expires_at=expires_at,
         )
-        
+
         session.add(db_session)
         await session.commit()
-        
+
         return self.sign_session_id(session_id)
-    
+
     async def get_session(
         self,
         signed_session_id: str,
@@ -68,27 +67,27 @@ class SessionManager:
             session_id = self.unsign_session_id(signed_session_id)
         except (BadSignature, SignatureExpired):
             return None
-        
-        result = await session.execute(
-            select(Session).where(Session.id == session_id)
-        )
+
+        result = await session.execute(select(Session).where(Session.id == session_id))
         return result.scalar_one_or_none()
-    
+
     async def delete_session(self, session_id: str, session: AsyncSession) -> bool:
         """Delete a session."""
-        result = await session.execute(
-            delete(Session).where(Session.id == session_id)
+        result = cast(
+            CursorResult[Any],
+            await session.execute(delete(Session).where(Session.id == session_id)),
         )
         await session.commit()
-        return result.rowcount > 0
-    
+        return bool(result.rowcount)
+
     async def cleanup_expired(self, session: AsyncSession) -> int:
         """Clean up expired sessions."""
-        result = await session.execute(
-            delete(Session).where(Session.expires_at < datetime.now(timezone.utc))
+        result = cast(
+            CursorResult[Any],
+            await session.execute(delete(Session).where(Session.expires_at < datetime.now(UTC))),
         )
         await session.commit()
-        return result.rowcount
+        return int(result.rowcount or 0)
 
 
 # Global session manager

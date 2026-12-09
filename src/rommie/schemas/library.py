@@ -1,13 +1,15 @@
 """Library API schemas."""
 
 from typing import Any
+
 from pydantic import BaseModel, ConfigDict
 
 
 class LibraryGameResponse(BaseModel):
     """Game in library response."""
+
     model_config = ConfigDict(from_attributes=True)
-    
+
     id: str
     name: str
     console: str
@@ -29,8 +31,9 @@ class LibraryGameResponse(BaseModel):
 
 class LibraryResponse(BaseModel):
     """Paginated library response."""
+
     model_config = ConfigDict(from_attributes=True)
-    
+
     total: int
     limit: int
     offset: int
@@ -39,13 +42,15 @@ class LibraryResponse(BaseModel):
 
 class SyncRequest(BaseModel):
     """Sync request."""
+
     sync_type: str = "incremental"  # full | incremental | manual
 
 
 class SyncResponse(BaseModel):
     """Sync response."""
+
     model_config = ConfigDict(from_attributes=True)
-    
+
     status: str
     message: str
     sync_type: str

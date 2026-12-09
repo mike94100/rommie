@@ -1,7 +1,8 @@
 """Hasheous API client."""
 
+from types import TracebackType
+
 import httpx
-from typing import Any
 from pydantic import BaseModel
 
 from rommie.config import get_settings
@@ -9,6 +10,7 @@ from rommie.config import get_settings
 
 class HasheousGame(BaseModel):
     """Hasheous game result."""
+
     name: str
     platform: str
     region: str | None = None
@@ -30,35 +32,35 @@ class HasheousGame(BaseModel):
 
 class HasheousClient:
     """Hasheous API client for game lookup by hash."""
-    
-    def __init__(self):
+
+    def __init__(self) -> None:
         self.settings = get_settings()
         self.base_url = self.settings.search.hasheous_api_url.rstrip("/")
         self.api_key = self.settings.search.hasheous_api_key
         self.client = httpx.AsyncClient(timeout=30.0)
-    
+
     async def lookup(
         self,
         hash_value: str,
         algorithm: str = "sha256",
     ) -> HasheousGame | None:
         """Look up game by hash.
-        
+
         Args:
             hash_value: Hash value to look up
             algorithm: Hash algorithm (crc32, md5, sha1, sha256)
-        
+
         Returns:
             Game information or None if not found
         """
         if not self.api_key:
             return None
-        
+
         # Validate algorithm
         valid_algorithms = ["crc32", "md5", "sha1", "sha256"]
         if algorithm not in valid_algorithms:
             raise ValueError(f"Invalid algorithm: {algorithm}. Must be one of {valid_algorithms}")
-        
+
         # Validate hash format
         expected_lengths = {
             "crc32": 8,
@@ -68,53 +70,53 @@ class HasheousClient:
         }
         if len(hash_value) != expected_lengths[algorithm]:
             raise ValueError(f"Invalid {algorithm} hash length")
-        
+
         params = {
             "hash": hash_value.lower(),
             "algorithm": algorithm,
         }
-        
+
         headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Accept": "application/json",
         }
-        
+
         try:
             response = await self.client.get(
                 f"{self.base_url}/lookup",
                 params=params,
                 headers=headers,
             )
-            
+
             if response.status_code == 404:
                 return None
-            
+
             response.raise_for_status()
             data = response.json()
-            
+
             return HasheousGame(**data)
         except httpx.HTTPStatusError as e:
             if e.response.status_code == 429:
-                raise Exception("Rate limited by Hasheous API")
-            raise Exception(f"Hasheous API error: {e.response.status_code}")
+                raise Exception("Rate limited by Hasheous API") from e
+            raise Exception(f"Hasheous API error: {e.response.status_code}") from e
         except Exception as e:
-            raise Exception(f"Hasheous lookup failed: {str(e)}")
-    
+            raise Exception(f"Hasheous lookup failed: {str(e)}") from e
+
     async def lookup_multiple(
         self,
         hashes: dict[str, str],
     ) -> HasheousGame | None:
         """Try multiple hashes in order of preference.
-        
+
         Args:
             hashes: Dictionary of algorithm -> hash_value
-        
+
         Returns:
             First matching game or None
         """
         # Order of preference
         preference = ["sha256", "sha1", "md5", "crc32"]
-        
+
         for algo in preference:
             if algo in hashes and hashes[algo]:
                 try:
@@ -123,15 +125,20 @@ class HasheousClient:
                         return result
                 except Exception:
                     continue
-        
+
         return None
-    
-    async def close(self):
+
+    async def close(self) -> None:
         """Close the HTTP client."""
         await self.client.aclose()
-    
-    async def __aenter__(self):
+
+    async def __aenter__(self) -> "HasheousClient":
         return self
-    
-    async def __aexit__(self, exc_type, exc_val, exc_tb):
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
         await self.close()

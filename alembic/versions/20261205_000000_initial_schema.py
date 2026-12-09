@@ -7,7 +7,7 @@ Create Date: 2026-12-05 00:00:00.000000
 """
 from alembic import op
 import sqlalchemy as sa
-from sqlalchemy.dialects.postgresql import UUID, JSONB
+from sqlalchemy.dialects.postgresql import UUID, ENUM, JSONB
 
 # revision identifiers, used by Alembic.
 revision = '20261205_000000'
@@ -17,56 +17,58 @@ depends_on = None
 
 
 def upgrade() -> None:
-    # Create enum types
-    user_role = sa.Enum('admin', 'user', name='user_role')
+    # Create enum types explicitly first; the column types below use
+    # create_type=False so reusing these objects in create_table does not
+    # emit a second CREATE TYPE (DuplicateObjectError).
+    user_role = ENUM('admin', 'user', name='user_role', create_type=False)
     user_role.create(op.get_bind(), checkfirst=True)
     
-    session_role = sa.Enum('admin', 'user', name='session_role')
+    session_role = ENUM('admin', 'user', name='session_role', create_type=False)
     session_role.create(op.get_bind(), checkfirst=True)
     
-    request_status = sa.Enum(
+    request_status = ENUM(
         'PENDING', 'APPROVED', 'DENIED', 'DOWNLOADING', 'COMPLETED', 'FAILED',
-        name='request_status'
+        name='request_status', create_type=False
     )
     request_status.create(op.get_bind(), checkfirst=True)
     
-    job_status = sa.Enum(
+    job_status = ENUM(
         'QUEUED', 'DOWNLOADING', 'VERIFYING', 'MOVING', 'COMPLETED', 'FAILED',
-        name='job_status'
+        name='job_status', create_type=False
     )
     job_status.create(op.get_bind(), checkfirst=True)
     
-    job_source = sa.Enum('http', 'torrent', name='job_source')
+    job_source = ENUM('http', 'torrent', name='job_source', create_type=False)
     job_source.create(op.get_bind(), checkfirst=True)
     
-    source_type = sa.Enum('http', 'torrent', name='source_type')
+    source_type = ENUM('http', 'torrent', name='source_type', create_type=False)
     source_type.create(op.get_bind(), checkfirst=True)
     
-    source_health = sa.Enum('healthy', 'degraded', 'down', name='source_health')
+    source_health = ENUM('healthy', 'degraded', 'down', name='source_health', create_type=False)
     source_health.create(op.get_bind(), checkfirst=True)
     
-    sync_type = sa.Enum('full', 'incremental', 'manual', 'event_driven', name='sync_type')
+    sync_type = ENUM('full', 'incremental', 'manual', 'event_driven', name='sync_type', create_type=False)
     sync_type.create(op.get_bind(), checkfirst=True)
     
-    sync_status = sa.Enum('started', 'completed', 'failed', name='sync_status')
+    sync_status = ENUM('started', 'completed', 'failed', name='sync_status', create_type=False)
     sync_status.create(op.get_bind(), checkfirst=True)
     
-    search_source = sa.Enum('playmatch', 'hasheous', name='search_source')
+    search_source = ENUM('playmatch', 'hasheous', name='search_source', create_type=False)
     search_source.create(op.get_bind(), checkfirst=True)
     
-    notification_event = sa.Enum(
+    notification_event = ENUM(
         'request_created', 'request_approved', 'request_denied',
         'download_started', 'download_completed', 'download_failed',
         'romm_sync_completed', 'romm_sync_failed',
         'source_health_degraded',
-        name='notification_event'
+        name='notification_event', create_type=False
     )
     notification_event.create(op.get_bind(), checkfirst=True)
     
-    notify_type = sa.Enum('info', 'success', 'warning', 'failure', name='notify_type')
+    notify_type = ENUM('info', 'success', 'warning', 'failure', name='notify_type', create_type=False)
     notify_type.create(op.get_bind(), checkfirst=True)
     
-    notification_status = sa.Enum('pending', 'sent', 'failed', name='notification_status')
+    notification_status = ENUM('pending', 'sent', 'failed', name='notification_status', create_type=False)
     notification_status.create(op.get_bind(), checkfirst=True)
     
     # Create users table

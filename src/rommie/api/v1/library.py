@@ -1,21 +1,23 @@
 """Library API endpoints."""
 
-from fastapi import APIRouter, Depends, Query, HTTPException, status
-from sqlalchemy import select, func, or_
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from rommie.config import get_settings
+from rommie.auth.middleware import require_admin, require_auth
+from rommie.celery_app import celery_app
 from rommie.database import get_db_session
-from rommie.auth.middleware import require_auth, require_admin
 from rommie.models.romm_game import RomMGame
 from rommie.schemas.library import (
-    LibraryResponse,
     LibraryGameResponse,
+    LibraryResponse,
     SyncRequest,
     SyncResponse,
 )
 
-router = APIRouter(tags=["Library"])
+router = APIRouter(prefix="/library", tags=["Library"])
 
 
 @router.get("", response_model=LibraryResponse, summary="Get RomM library")
@@ -30,10 +32,10 @@ async def get_library(
     order: str = Query("asc", description="Sort order: asc|desc"),
     user_data: tuple = Depends(require_auth),
     session: AsyncSession = Depends(get_db_session),
-):
+) -> LibraryResponse:
     """Get paginated RomM library."""
     query = select(RomMGame)
-    
+
     # Filters
     if console:
         query = query.where(RomMGame.console.ilike(f"%{console}%"))
@@ -43,23 +45,23 @@ async def get_library(
         query = query.where(RomMGame.genre.op("@>")([genre]))
     if search:
         query = query.where(RomMGame.name.ilike(f"%{search}%"))
-    
+
     # Count total
     count_query = select(func.count()).select_from(query.subquery())
-    total = await session.scalar(count_query)
-    
+    total = await session.scalar(count_query) or 0
+
     # Sort
     sort_field = getattr(RomMGame, sort, RomMGame.name)
     if order == "desc":
         query = query.order_by(sort_field.desc())
     else:
         query = query.order_by(sort_field.asc())
-    
+
     # Paginate
     query = query.offset(offset).limit(limit)
     result = await session.execute(query)
     games = result.scalars().all()
-    
+
     return LibraryResponse(
         total=total,
         limit=limit,
@@ -98,11 +100,9 @@ async def get_library(
 async def get_consoles(
     user_data: tuple = Depends(require_auth),
     session: AsyncSession = Depends(get_db_session),
-):
+) -> list[str]:
     """Get list of unique consoles in library."""
-    result = await session.execute(
-        select(RomMGame.console).distinct().order_by(RomMGame.console)
-    )
+    result = await session.execute(select(RomMGame.console).distinct().order_by(RomMGame.console))
     return [row[0] for row in result.all()]
 
 
@@ -110,11 +110,9 @@ async def get_consoles(
 async def get_genres(
     user_data: tuple = Depends(require_auth),
     session: AsyncSession = Depends(get_db_session),
-):
+) -> list[str]:
     """Get list of unique genres in library."""
-    result = await session.execute(
-        select(RomMGame.genre)
-    )
+    result = await session.execute(select(RomMGame.genre))
     genres = set()
     for row in result.all():
         genres.update(row[0] or [])
@@ -126,9 +124,21 @@ async def trigger_sync(
     sync_request: SyncRequest,
     user_data: tuple = Depends(require_admin),
     session: AsyncSession = Depends(get_db_session),
-):
+) -> SyncResponse:
     """Trigger RomM library sync (admin only)."""
-    # TODO: Trigger Celery task for sync
+    sync_type = sync_request.sync_type.lower()
+    if sync_type in ("full", "manual"):
+        task_name, args = "rommie.tasks.romm_sync.romm_full_sync_task", ["manual"]
+    elif sync_type == "incremental":
+        task_name, args = "rommie.tasks.romm_sync.romm_incremental_sync_task", []
+    else:
+        raise HTTPException(status_code=400, detail=f"Unknown sync type: {sync_request.sync_type}")
+
+    try:
+        celery_app.send_task(task_name, args=args, queue="romm_sync")
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=f"Sync queue unavailable: {e}") from e
+
     return SyncResponse(
         status="accepted",
         message=f"Sync ({sync_request.sync_type}) queued",
@@ -139,7 +149,16 @@ async def trigger_sync(
 @router.post("/rescan", summary="Trigger RomM rescan")
 async def trigger_rescan(
     user_data: tuple = Depends(require_admin),
-):
+) -> dict[str, Any]:
     """Trigger RomM library rescan via webhook (admin only)."""
-    # TODO: Call RomM API to trigger rescan
-    raise HTTPException(status_code=501, detail="Not implemented")
+    from rommie.romm.client import RomMClient
+
+    client = RomMClient()
+    try:
+        result = await client.trigger_scan()
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"RomM rescan failed: {e}") from e
+    finally:
+        await client.close()
+
+    return {"status": "triggered", "romm_response": result}
