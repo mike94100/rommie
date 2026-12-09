@@ -78,7 +78,7 @@ repos:
     hooks:
       - id: detect-secrets
         args: [--baseline, .secrets.baseline]
-        exclude: ^(.secrets.baseline|tests/|web/)
+        exclude: ^(.secrets.baseline|tests/|web/|poetry.lock|pnpm-lock.yaml|package-lock.json)
 
   # Python packaging validation
   - repo: https://github.com/pypa/validate-pyproject

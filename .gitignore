@@ -72,3 +72,9 @@ web/.vite/
 tmp/
 temp/
 *.tmp
+# Playwright
+web/test-results/
+web/playwright-report/
+
+# pnpm is canonical (packageManager pin in web/package.json)
+package-lock.json
