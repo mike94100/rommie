@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Development startup script for Rommie
+# Development startup script for Rommie (Unified)
 # Usage: ./scripts/dev.sh [command]
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
-COMPOSE_FILES="-f docker/docker-compose.yml -f docker/docker-compose.dev.yml"
+COMPOSE_FILES=(-f docker/docker-compose.yml -f docker/docker-compose.dev.yml)
 
 cd "$PROJECT_ROOT"
 
@@ -45,12 +45,12 @@ check_requirements() {
 }
 
 start() {
-    log_info "Starting Rommie development environment..."
+    log_info "Starting Rommie development environment (Unified)..."
     check_requirements
     
     # Start core services first
     log_info "Starting PostgreSQL and Valkey..."
-    docker compose $COMPOSE_FILES up -d postgres valkey
+    docker compose "${COMPOSE_FILES[@]}" up -d postgres valkey
     
     # Wait for health checks
     log_info "Waiting for databases to be healthy..."
@@ -58,11 +58,11 @@ start() {
     
     # Run migrations
     log_info "Running database migrations..."
-    docker compose $COMPOSE_FILES run --rm rommie-api poetry run alembic upgrade head
+    docker compose "${COMPOSE_FILES[@]}" run --rm rommie python -m alembic upgrade head
     
-    # Start all services
+    # Start all services (rommie includes API + Worker + Beat)
     log_info "Starting all services..."
-    docker compose $COMPOSE_FILES up -d
+    docker compose "${COMPOSE_FILES[@]}" up -d
     
     log_success "Rommie development environment started!"
     log_info "API: http://localhost:8000"
@@ -75,7 +75,7 @@ start() {
 
 stop() {
     log_info "Stopping Rommie development environment..."
-    docker compose $COMPOSE_FILES down
+    docker compose "${COMPOSE_FILES[@]}" down
     log_success "Stopped"
 }
 
@@ -87,15 +87,15 @@ restart() {
 logs() {
     local service="${1:-}"
     if [[ -n "$service" ]]; then
-        docker compose $COMPOSE_FILES logs -f "$service"
+        docker compose "${COMPOSE_FILES[@]}" logs -f "$service"
     else
-        docker compose $COMPOSE_FILES logs -f
+        docker compose "${COMPOSE_FILES[@]}" logs -f
     fi
 }
 
 shell() {
-    local service="${1:-rommie-api}"
-    docker compose $COMPOSE_FILES exec "$service" bash
+    local service="${1:-rommie}"
+    docker compose "${COMPOSE_FILES[@]}" exec "$service" bash
 }
 
 migrate() {
@@ -103,33 +103,35 @@ migrate() {
     local revision="${2:-head}"
     
     log_info "Running migration: $direction $revision"
-    docker compose $COMPOSE_FILES run --rm rommie-api poetry run alembic "$direction" "$revision"
+    docker compose "${COMPOSE_FILES[@]}" run --rm rommie python -m alembic "$direction" "$revision"
 }
 
 makemigrations() {
     local message="${1:-auto migration}"
     log_info "Creating migration: $message"
-    docker compose $COMPOSE_FILES run --rm rommie-api poetry run alembic revision --autogenerate -m "$message"
+    docker compose "${COMPOSE_FILES[@]}" run --rm rommie python -m alembic revision --autogenerate -m "$message"
 }
 
+# test/lint/format run on the HOST via Poetry (dev deps are not in the runtime
+# image): `poetry install --extras dev` once locally.
 test() {
     local test_type="${1:-unit}"
     log_info "Running $test_type tests..."
-    docker compose $COMPOSE_FILES run --rm rommie-api poetry run pytest "tests/$test_type" -v
+    poetry run pytest "tests/$test_type" -v
 }
 
 lint() {
     log_info "Running linters..."
-    docker compose $COMPOSE_FILES run --rm rommie-api poetry run ruff check src/ tests/
-    docker compose $COMPOSE_FILES run --rm rommie-api poetry run ruff format --check src/ tests/
-    docker compose $COMPOSE_FILES run --rm rommie-api poetry run mypy src/rommie
-    docker compose $COMPOSE_FILES run --rm rommie-api poetry run bandit -r src/rommie -ll --skip B101,B601
+    poetry run ruff check src/ tests/
+    poetry run ruff format --check src/ tests/
+    poetry run mypy src/rommie
+    poetry run bandit -r src/rommie -ll --skip B101,B601
 }
 
 format() {
     log_info "Formatting code..."
-    docker compose $COMPOSE_FILES run --rm rommie-api poetry run ruff format src/ tests/
-    docker compose $COMPOSE_FILES run --rm rommie-api poetry run ruff check --fix src/ tests/
+    poetry run ruff format src/ tests/
+    poetry run ruff check --fix src/ tests/
 }
 
 clean() {
@@ -137,7 +139,7 @@ clean() {
     read -p "Are you sure? (y/N) " -n 1 -r
     echo
     if [[ $REPLY =~ ^[Yy]$ ]]; then
-        docker compose $COMPOSE_FILES down -v --remove-orphans
+        docker compose "${COMPOSE_FILES[@]}" down -v --remove-orphans
         docker system prune -f
         log_success "Cleaned up"
     else
@@ -146,12 +148,12 @@ clean() {
 }
 
 status() {
-    docker compose $COMPOSE_FILES ps
+    docker compose "${COMPOSE_FILES[@]}" ps
 }
 
 help() {
     cat << EOF
-Rommie Development Script
+Rommie Development Script (Unified)
 
 Usage: ./scripts/dev.sh [command]
 
@@ -160,7 +162,7 @@ Commands:
   stop            Stop all services
   restart         Restart all services
   logs [service]  Show logs (optionally for specific service)
-  shell [service] Open shell in service (default: rommie-api)
+  shell [service] Open shell in service (default: rommie)
   migrate [dir] [rev]  Run migrations (default: upgrade head)
   makemigrations [msg]  Create new migration
   test [type]     Run tests (unit|integration|e2e)
@@ -172,8 +174,8 @@ Commands:
 
 Examples:
   ./scripts/dev.sh start
-  ./scripts/dev.sh logs rommie-api
-  ./scripts/dev.sh makemigrations "add user table"
+  ./scripts.dev.sh logs rommie
+  ./scripts.dev.sh makemigrations "add user table"
   ./scripts.dev.sh test unit
 EOF
 }

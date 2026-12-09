@@ -1,70 +1,29 @@
-# Development Docker Compose Override for Rommie
+# Development Docker Compose Override for Rommie (Unified)
 # Usage: docker compose -f docker/docker-compose.yml -f docker/docker-compose.dev.yml up -d
 
 version: '3.8'
 
 services:
   # ------------------------------------------------------------
-  # Rommie API Server (Development)
+  # Rommie Unified (Development with hot reload)
   # ------------------------------------------------------------
-  rommie-api:
+  rommie:
     build:
       context: ..
-      dockerfile: docker/Dockerfile.api
-    command: >
-      uvicorn rommie.main:app
-      --host 0.0.0.0
-      --port 8000
-      --reload
-      --reload-dir /app/src
+      dockerfile: docker/Dockerfile
+    # No command override: docker/entrypoint.sh runs migrations + beat +
+    # worker + API, with uvicorn hot-reload enabled via ROMMIE_DEV_RELOAD=1.
     environment:
       - ROMMIE_APP__ENV=development
       - ROMMIE_APP__LOG_LEVEL=DEBUG
       - ROMMIE_APP__LOG_FORMAT=pretty
+      - ROMMIE_AUTH__MODE=single
+      - ROMMIE_DOWNLOADS__MAX_CONCURRENT=1
+      - ROMMIE_DEV_RELOAD=1
     volumes:
       - ../src:/app/src:ro
       - ../alembic:/app/alembic:ro
       - ../pyproject.toml:/app/pyproject.toml:ro
-
-  # ------------------------------------------------------------
-  # Rommie Celery Worker (Development)
-  # ------------------------------------------------------------
-  rommie-worker:
-    build:
-      context: ..
-      dockerfile: docker/Dockerfile.worker
-    command: >
-      celery -A rommie.celery_app:celery_app worker
-      --loglevel=debug
-      --concurrency=${CELERY_CONCURRENCY:-1}
-      --queues=downloads,romm_sync,source_health,notifications,cleanup
-    environment:
-      - ROMMIE_APP__ENV=development
-      - ROMMIE_APP__LOG_LEVEL=DEBUG
-      - ROMMIE_APP__LOG_FORMAT=pretty
-    volumes:
-      - ../src:/app/src:ro
-      - ../alembic:/app/alembic:ro
-
-  # ------------------------------------------------------------
-  # Rommie Celery Beat (Development)
-  # ------------------------------------------------------------
-  rommie-beat:
-    build:
-      context: ..
-      dockerfile: docker/Dockerfile.beat
-    command: >
-      celery -A rommie.celery_app:celery_app beat
-      --loglevel=debug
-      --scheduler=celery.beat.PersistentScheduler
-      --schedule=/data/celerybeat-schedule
-    environment:
-      - ROMMIE_APP__ENV=development
-      - ROMMIE_APP__LOG_LEVEL=DEBUG
-      - ROMMIE_APP__LOG_FORMAT=pretty
-    volumes:
-      - ../src:/app/src:ro
-      - ../alembic:/app/alembic:ro
 
   # ------------------------------------------------------------
   # Frontend Development Server
@@ -85,7 +44,7 @@ services:
     networks:
       - rommie-network
     depends_on:
-      - rommie-api
+      - rommie
 
   # ------------------------------------------------------------
   # pgAdmin (Database Management)
@@ -141,3 +100,8 @@ services:
       - rommie-network
     profiles:
       - tools
+
+networks:
+  rommie-network:
+    driver: bridge
+    name: rommie-network
