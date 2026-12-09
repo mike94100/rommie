@@ -1,19 +1,16 @@
-import { useEffect } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { useEffect, useState } from 'react'
 import { Gamepad2, Loader2 } from 'lucide-react'
-import { api } from '../lib/api'
+import { authApi } from '../lib/api'
 import { LoadingSpinner } from '../components/ui/LoadingSpinner'
 
 export function LoginPage() {
-  const navigate = useNavigate()
-  const [searchParams] = useSearchParams()
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   
   useEffect(() => {
     const initLogin = async () => {
       try {
-        const response = await api.get('/auth/login')
+        const response = await authApi.get('/auth/login')
         // Redirect to OIDC provider
         window.location.href = response.data.authorization_url
       } catch (err) {

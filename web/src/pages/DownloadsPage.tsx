@@ -1,6 +1,5 @@
-import { Download, Loader2, RotateCcw, Trash2, Eye } from 'lucide-react'
-import { cn, formatBytes, formatDateTime } from '../lib/utils'
-import { LoadingSpinner } from '../components/ui/LoadingSpinner'
+import { RotateCcw, Trash2, Eye, Search } from 'lucide-react'
+import { cn } from '../lib/utils'
 
 export function DownloadsPage() {
   return (

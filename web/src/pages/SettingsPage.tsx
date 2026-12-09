@@ -1,5 +1,4 @@
-import { User, Shield, Database, Clock, Save, Loader2 } from 'lucide-react'
-import { cn } from '../lib/utils'
+import { Shield, Database, Save, Download } from 'lucide-react'
 
 export function SettingsPage() {
   return (

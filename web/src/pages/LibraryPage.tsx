@@ -1,5 +1,4 @@
-import { Gamepad2, Search, Filter, ChevronDown } from 'lucide-react'
-import { cn } from '../lib/utils'
+import { Gamepad2, Search, Filter } from 'lucide-react'
 
 export function LibraryPage() {
   return (
