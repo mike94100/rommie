@@ -3,8 +3,9 @@ name = "rommie"
 version = "0.1.0"
 description = "Self-hosted ROM management application with RomM integration"
 readme = "README.md"
-requires-python = ">=3.12"
-license = {text = "MIT"}
+requires-python = ">=3.12,<4.0"
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
     {name = "Michael", email = "michael@example.com"}
 ]
@@ -12,47 +13,31 @@ keywords = ["rom", "emulation", "romm", "game", "archive"]
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: End Users/Desktop",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3.12",
     "Framework :: FastAPI",
     "Topic :: Games/Entertainment",
 ]
 dependencies = [
-    # Web Framework
     "fastapi>=0.110.0",
     "uvicorn[standard]>=0.29.0",
     "gunicorn>=22.0.0",
-    
-    # Database
-    "sqlalchemy>=2.0.30",
+    "sqlalchemy[asyncio]>=2.0.30",
     "alembic>=1.13.0",
     "asyncpg>=0.29.0",
     "psycopg2-binary>=2.9.9",
-    
-    # Cache/Queue
-    "valkey>=7.2.0",
+    "valkey>=6.2.0",
     "celery>=5.4.0",
-    "redis>=5.0.0",  # Celery uses redis-py for Valkey
-    
-    # Config
+    "redis>=5.0.0",
     "pydantic>=2.7.0",
     "pydantic-settings>=2.3.0",
     "tomli>=2.0.0",
     "tomli-w>=1.0.0",
-    
-    # Auth
     "authlib>=1.3.0",
     "python-jose[cryptography]>=3.3.0",
     "passlib[bcrypt]>=1.7.4",
     "itsdangerous>=2.1.0",
-    
-    # HTTP Client
     "httpx>=0.27.0",
-    
-    # Notifications
     "apprise>=1.6.0",
-    
-    # Utilities
     "python-multipart>=0.0.9",
     "python-dotenv>=1.0.0",
     "structlog>=24.0.0",
@@ -60,11 +45,8 @@ dependencies = [
     "tenacity>=8.2.0",
     "xxhash>=3.4.0",
     "pydantic-extra-types>=2.5.0",
-    
-    # Monitoring
     "prometheus-fastapi-instrumentator>=7.0.0",
-    
-    # DAT naming
+    "sse-starlette>=2.1.0",
     "dataclasses-json>=0.6.0",
 ]
 
@@ -81,6 +63,8 @@ dev = [
     "bandit>=1.7.0",
     "pre-commit>=3.7.0",
     "playwright>=1.45.0",
+    "aiosqlite>=0.20.0",
+    "validate-pyproject>=0.24.0",
 ]
 docs = [
     "mkdocs>=1.5.0",
@@ -91,32 +75,33 @@ docs = [
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+
+[tool.ruff.lint]
 select = [
-    "E",   # pycodestyle errors
-    "W",   # pycodestyle warnings
-    "F",   # pyflakes
-    "I",   # isort
-    "N",   # pep8-naming
-    "UP",  # pyupgrade
-    "B",   # flake8-bugbear
-    "C4",  # flake8-comprehensions
-    "SIM", # flake8-simplify
-    "T20", # flake8-print
+    "E",
+    "W",
+    "F",
+    "I",
+    "N",
+    "UP",
+    "B",
+    "C4",
+    "SIM",
+    "T20",
 ]
 ignore = [
-    "S101", # assert used (tests)
-    "TRY003", # Avoid specifying long messages outside the exception class
+    "S101",
+    "TRY003",
+    "B008",
 ]
-per-file-ignores = {
-    "tests/*": ["S101", "TRY003"],
-    "alembic/*": ["S101"],
-}
+# per-file-ignores = { ... } - disabled due to TOML parsing issues
 [tool.ruff.format]
 quote-style = "double"
 indent-style = "space"
 skip-magic-trailing-comma = false
 
 [tool.mypy]
+mypy_path = "src"
 python_version = "3.12"
 warn_return_any = true
 warn_unused_configs = true
@@ -133,9 +118,15 @@ exclude = [
     "web",
 ]
 
+[[tool.mypy.overrides]]
+# celery/authlib ship no usable stubs for the pinned mypy config; their APIs
+# are exercised at runtime by the integration tests.
+module = ["celery.*", "authlib.*", "authlib.jose"]
+ignore_missing_imports = true
+
 [tool.bandit]
 exclude_dirs = ["tests", "web", "scripts", "alembic"]
-skips = ["B101", "B601"]  # assert, shell injection (controlled)
+skips = ["B101", "B601"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
