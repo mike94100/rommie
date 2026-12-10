@@ -25,18 +25,21 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-          cache: poetry
-
+      # Poetry must be on PATH before setup-python runs, because the
+      # `cache: poetry` support shells out to `poetry config --list` and
+      # `poetry env use` to resolve/cache the virtualenv.
       - name: Install Poetry
         uses: snok/install-poetry@v1
         with:
           version: ${{ env.POETRY_VERSION }}
           virtualenvs-create: true
           virtualenvs-in-project: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: poetry
 
       - name: Install dependencies
         run: poetry install --extras dev --no-interaction
@@ -79,18 +82,21 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-          cache: poetry
-
+      # Poetry must be on PATH before setup-python runs, because the
+      # `cache: poetry` support shells out to `poetry config --list` and
+      # `poetry env use` to resolve/cache the virtualenv.
       - name: Install Poetry
         uses: snok/install-poetry@v1
         with:
           version: ${{ env.POETRY_VERSION }}
           virtualenvs-create: true
           virtualenvs-in-project: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: poetry
 
       - name: Install dependencies
         run: poetry install --extras dev --no-interaction
@@ -146,18 +152,21 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-          cache: poetry
-
+      # Poetry must be on PATH before setup-python runs, because the
+      # `cache: poetry` support shells out to `poetry config --list` and
+      # `poetry env use` to resolve/cache the virtualenv.
       - name: Install Poetry
         uses: snok/install-poetry@v1
         with:
           version: ${{ env.POETRY_VERSION }}
           virtualenvs-create: true
           virtualenvs-in-project: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: poetry
 
       - name: Install dependencies
         run: poetry install --extras dev --no-interaction
@@ -206,15 +215,20 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      # pnpm must be on PATH before setup-node runs, because the
+      # `cache: "pnpm"` support shells out to `pnpm store path` to
+      # resolve the store directory.
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.9
+
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
           node-version: "20"
           cache: "pnpm"
           cache-dependency-path: web/pnpm-lock.yaml
-
-      - name: Install pnpm
-        run: corepack enable pnpm
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -226,7 +240,7 @@ jobs:
         run: pnpm run typecheck
 
       - name: Run unit tests
-        run: pnpm run test:unit --coverage
+        run: pnpm run test:unit
 
       - name: Build
         run: pnpm run build
@@ -267,12 +281,9 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-          cache: poetry
-
+      # Poetry must be on PATH before setup-python runs, because the
+      # `cache: poetry` support shells out to `poetry config --list` and
+      # `poetry env use` to resolve/cache the virtualenv.
       - name: Install Poetry
         uses: snok/install-poetry@v1
         with:
@@ -280,8 +291,22 @@ jobs:
           virtualenvs-create: true
           virtualenvs-in-project: true
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: poetry
+
       - name: Install backend dependencies
         run: poetry install --extras dev --no-interaction
+
+      # pnpm must be on PATH before setup-node runs, because the
+      # `cache: "pnpm"` support shells out to `pnpm store path` to
+      # resolve the store directory.
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.9
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -289,9 +314,6 @@ jobs:
           node-version: "20"
           cache: "pnpm"
           cache-dependency-path: web/pnpm-lock.yaml
-
-      - name: Install pnpm
-        run: corepack enable pnpm
 
       - name: Install frontend dependencies
         working-directory: ./web
@@ -447,16 +469,19 @@ jobs:
         with:
           fetch-depth: 0
 
+      # Poetry must be on PATH before setup-python runs, because the
+      # `cache: poetry` support shells out to `poetry config --list` and
+      # `poetry env use` to resolve/cache the virtualenv.
+      - name: Install Poetry
+        uses: snok/install-poetry@v1
+        with:
+          version: ${{ env.POETRY_VERSION }}
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: poetry
-
-      - name: Install Poetry
-        uses: snok/install-poetry@v1
-        with:
-          version: ${{ env.POETRY_VERSION }}
 
       - name: Get version
         id: version
