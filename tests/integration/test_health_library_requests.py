@@ -82,3 +82,13 @@ async def test_request_lifecycle(app_client):
     listing = await app_client.get("/api/requests")
     assert listing.status_code == 200
     assert listing.json()["total"] == 1
+
+    # Approval must wire up a download job. With no sources configured in
+    # the test DB it fails fast (recorded FAILED job), never silently no-ops.
+    jobs = await app_client.get("/api/downloads")
+    assert jobs.status_code == 200
+    job_list = jobs.json()
+    assert len(job_list) == 1
+    assert job_list[0]["request_id"] == request_body["id"]
+    assert job_list[0]["status"] == "FAILED"
+    assert job_list[0]["error_message"]

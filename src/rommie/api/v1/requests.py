@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from rommie.auth.middleware import require_admin, require_auth
 from rommie.database import get_db_session
+from rommie.downloads.queue import enqueue_approved_request
 from rommie.models.download import DownloadRequest
 from rommie.notifications.manager import NotificationManager
 from rommie.schemas.requests import (
@@ -145,6 +146,8 @@ async def update_request(
     if not download_request:
         raise HTTPException(status_code=404, detail="Request not found")
 
+    previous_status = download_request.status
+
     # Update fields
     if request_update.status:
         download_request.status = request_update.status
@@ -167,5 +170,19 @@ async def update_request(
             await manager.notify_request_denied(download_request.id, download_request.user_id)
     except Exception as e:
         logger.warning("Failed to queue request-decision notification", error=str(e))
+
+    # Approval transition: create the download job and enqueue it. Failures
+    # are recorded as a FAILED job (see enqueue_approved_request) and must
+    # not fail the admin's update.
+    if request_update.status == "APPROVED" and previous_status != "APPROVED":
+        try:
+            await enqueue_approved_request(session, download_request)
+            await session.refresh(download_request)
+        except Exception as e:
+            logger.warning(
+                "Failed to enqueue download for approved request",
+                request_id=str(download_request.id),
+                error=str(e),
+            )
 
     return RequestResponse.model_validate(download_request)
