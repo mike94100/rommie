@@ -1,17 +1,17 @@
 """Notification Celery tasks using Apprise."""
 
 import asyncio
-import apprise
-from celery import shared_task
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from typing import Any
 from uuid import UUID
+
+import apprise
+from sqlalchemy import select
 
 from rommie.celery_app import celery_app
 from rommie.config import get_settings
 from rommie.database import db
+from rommie.models.download import DownloadRequest
 from rommie.models.notification import NotificationLog
-from rommie.models.user import User
 from rommie.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -32,7 +32,7 @@ NOTIFICATION_EVENTS = {
 
 @celery_app.task(bind=True, max_retries=3, default_retry_delay=60)
 def send_notification_task(
-    self,
+    self: Any,
     event_type: str,
     user_id: str | None = None,
     title: str | None = None,
@@ -42,9 +42,11 @@ def send_notification_task(
     metadata: dict | None = None,
 ) -> dict:
     """Send notification via Apprise."""
-    return asyncio.run(_send_notification_async(
-        event_type, user_id, title, body, notify_type, apprise_urls, metadata
-    ))
+    return asyncio.run(
+        _send_notification_async(
+            event_type, user_id, title, body, notify_type, apprise_urls, metadata, self
+        )
+    )
 
 
 async def _send_notification_async(
@@ -55,10 +57,11 @@ async def _send_notification_async(
     notify_type: str,
     apprise_urls: list[str] | None,
     metadata: dict | None,
+    task_self: Any = None,
 ) -> dict:
     db.initialize()
     settings = get_settings()
-    
+
     # Get default Apprise URLs for event type
     if apprise_urls is None:
         apprise_config = settings.apprise
@@ -67,16 +70,16 @@ async def _send_notification_async(
             apprise_urls = event_config if event_config else apprise_config.urls
         else:
             apprise_urls = apprise_config.urls
-    
+
     if not apprise_urls:
         return {"success": False, "error": "No Apprise URLs configured"}
-    
+
     # Use defaults if not provided
     event_config = NOTIFICATION_EVENTS.get(event_type, {})
     title = title or event_config.get("title", "Rommie Notification")
     body = body or f"Event: {event_type}"
     notify_type = notify_type or event_config.get("type", "info")
-    
+
     # Create notification log entry
     async with db.session() as session:
         notification = NotificationLog(
@@ -91,22 +94,23 @@ async def _send_notification_async(
         session.add(notification)
         await session.commit()
         await session.refresh(notification)
-    
+
     # Send via Apprise
     apobj = apprise.Apprise()
     for url in apprise_urls:
         apobj.add(url)
-    
+
     try:
         success = apobj.notify(
             title=title,
             body=body,
             notify_type=notify_type,
         )
-        
+
         # Update notification log
         async with db.session() as session:
             from sqlalchemy import select
+
             result = await session.execute(
                 select(NotificationLog).where(NotificationLog.id == notification.id)
             )
@@ -116,15 +120,16 @@ async def _send_notification_async(
                 if not success:
                     notif.error_message = "Apprise notify returned False"
                 await session.commit()
-        
+
         logger.info("Notification sent", event_type=event_type, success=success)
         return {"success": success}
-        
+
     except Exception as e:
         logger.exception("Notification failed", event_type=event_type, error=str(e))
-        
+
         async with db.session() as session:
             from sqlalchemy import select
+
             result = await session.execute(
                 select(NotificationLog).where(NotificationLog.id == notification.id)
             )
@@ -133,11 +138,11 @@ async def _send_notification_async(
                 notif.status = "failed"
                 notif.error_message = str(e)
                 await session.commit()
-        
+
         # Retry logic
-        if self.request.retries < self.max_retries:
-            raise self.retry(exc=e)
-        
+        if task_self is not None and task_self.request.retries < task_self.max_retries:
+            raise task_self.retry(exc=e) from e
+
         return {"success": False, "error": str(e)}
 
 
@@ -148,10 +153,7 @@ def send_request_notification(
     user_id: str,
 ) -> dict:
     """Send notification for request events."""
-    from rommie.database import db
-    from rommie.models.download import DownloadRequest
-    from sqlalchemy import select
-    
+
     return asyncio.run(_send_request_notification_async(event_type, request_id, user_id))
 
 
@@ -161,35 +163,39 @@ async def _send_request_notification_async(
     user_id: str,
 ) -> dict:
     db.initialize()
-    
+
     async with db.session() as session:
         result = await session.execute(
             select(DownloadRequest).where(DownloadRequest.id == request_id)
         )
         request = result.scalar_one_or_none()
-        
+
         if not request:
             return {"success": False, "error": "Request not found"}
-        
+
         titles = {
             "request_approved": "ROM Request Approved",
             "request_denied": "ROM Request Denied",
             "download_completed": "Download Complete",
             "download_failed": "Download Failed",
         }
-        
+
         title = titles.get(event_type, "ROM Request Update")
         body = f"Game: {request.game_name} ({request.game_console})\nStatus: {request.status}"
-        
+
         if request.error_message:
             body += f"\nError: {request.error_message}"
-    
+
     return await _send_notification_async(
         event_type=event_type,
         user_id=user_id,
         title=title,
         body=body,
-        notify_type="success" if event_type.endswith("_approved") or event_type.endswith("_completed") else "failure",
+        notify_type=(
+            "success"
+            if event_type.endswith("_approved") or event_type.endswith("_completed")
+            else "failure"
+        ),
         apprise_urls=None,
         metadata={"request_id": request_id},
     )

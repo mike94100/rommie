@@ -80,8 +80,8 @@ pool_size = 10
 max_overflow = 20
 
 [celery]
-broker_url = "valkey://valkey:6379/1"
-result_backend = "valkey://valkey:6379/2"
+broker_url = "redis://valkey:6379/1"
+result_backend = "redis://valkey:6379/2"
 task_serializer = "json"
 result_serializer = "json"
 timezone = "UTC"

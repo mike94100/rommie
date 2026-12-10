@@ -1,9 +1,7 @@
 """Source health check Celery tasks."""
 
 import asyncio
-from celery import shared_task
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from datetime import UTC, datetime
 
 from rommie.celery_app import celery_app
 from rommie.database import db
@@ -22,14 +20,13 @@ def check_all_sources_task() -> dict:
 
 async def _check_all_sources_async() -> dict:
     db.initialize()
-    
+
     async with db.session() as session:
         from sqlalchemy import select
-        result = await session.execute(
-            select(DownloadSource).where(DownloadSource.enabled)
-        )
+
+        result = await session.execute(select(DownloadSource).where(DownloadSource.enabled))
         sources = result.scalars().all()
-        
+
         results = {}
         for source in sources:
             try:
@@ -38,7 +35,7 @@ async def _check_all_sources_async() -> dict:
             except Exception as e:
                 logger.error("Health check failed", source_id=source.id, error=str(e))
                 results[source.id] = {"success": False, "error": str(e)}
-        
+
         return results
 
 
@@ -50,53 +47,54 @@ def check_source_health_task(source_id: str) -> dict:
 
 async def _check_source_health_async(source_id: str) -> dict:
     db.initialize()
-    
+
     async with db.session() as session:
         from sqlalchemy import select
-        result = await session.execute(
-            select(DownloadSource).where(DownloadSource.id == source_id)
-        )
+
+        result = await session.execute(select(DownloadSource).where(DownloadSource.id == source_id))
         source_model = result.scalar_one_or_none()
-        
+
         if not source_model:
             return {"success": False, "error": "Source not found"}
-        
+
         # Get source instance from registry
         registry = get_source_registry()
         await registry.initialize(session)
-        
+
         source = registry.get_source(source_id)
-        
+
         if not source:
             # Create source instance
             if source_id == "lolroms":
                 from rommie.sources.http.lolroms import LOLROMsSource
+
                 source = LOLROMsSource(source_model)
             elif source_id == "minerva":
                 from rommie.sources.torrent.minerva import MinervaSource
+
                 source = MinervaSource(source_model)
             else:
                 return {"success": False, "error": "Unknown source type"}
-        
+
         try:
             health_result = await source.test_connectivity()
-            
+
             # Update model
-            source_model.last_checked = datetime.now(timezone.utc)
-            source_model.health_status = "healthy" if health_result.get("success") else "degraded"
+            source_model.last_checked = datetime.now(UTC)
+            source_model.health_status = "healthy" if health_result.success else "degraded"
             await session.commit()
-            
-            return health_result
-            
+
+            return {
+                "success": health_result.success,
+                "message": health_result.message,
+                "latency_ms": health_result.latency_ms,
+            }
+
         except Exception as e:
             logger.error("Source health check failed", source_id=source_id, error=str(e))
-            
-            source_model.last_checked = datetime.now(timezone.utc)
+
+            source_model.last_checked = datetime.now(UTC)
             source_model.health_status = "down"
             await session.commit()
-            
+
             return {"success": False, "error": str(e)}
-
-
-# Import at bottom to avoid circular imports
-from datetime import datetime, timezone

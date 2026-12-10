@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
-import { api } from '../lib/api'
+import { authApi } from '../lib/api'
 
 interface User {
   id: string
@@ -21,7 +21,7 @@ interface AuthState {
 
 export const useAuth = create<AuthState>()(
   persist(
-    (set, get) => ({
+    (set) => ({
       user: null,
       session_id: null,
       loading: true,
@@ -32,7 +32,7 @@ export const useAuth = create<AuthState>()(
       
       logout: async () => {
         try {
-          await api.post('/auth/logout')
+          await authApi.post('/auth/logout')
         } catch {
           // Ignore errors
         }
@@ -41,7 +41,7 @@ export const useAuth = create<AuthState>()(
       
       checkAuth: async () => {
         try {
-          const response = await api.get('/auth/me')
+          const response = await authApi.get('/auth/me')
           set({ 
             user: response.data.user, 
             session_id: response.data.session_id, 

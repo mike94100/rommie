@@ -1,13 +1,16 @@
 """qBittorrent Web API client."""
 
-import httpx
-from typing import Any
 from dataclasses import dataclass
-from enum import Enum
+from enum import StrEnum
+from types import TracebackType
+from typing import Any, cast
+
+import httpx
 
 
-class TorrentState(str, Enum):
+class TorrentState(StrEnum):
     """qBittorrent torrent states."""
+
     DOWNLOADING = "downloading"
     STALLED_DL = "stalledDL"
     UPLOADING = "uploading"
@@ -22,6 +25,7 @@ class TorrentState(str, Enum):
 @dataclass
 class TorrentInfo:
     """Torrent information from qBittorrent."""
+
     hash: str
     name: str
     state: TorrentState
@@ -42,19 +46,19 @@ class TorrentInfo:
 
 class QBittorrentClient:
     """qBittorrent Web API v2 client."""
-    
+
     def __init__(
         self,
         base_url: str = "http://localhost:8080",
         username: str = "admin",
         password: str = "admin",
-    ):
+    ) -> None:
         self.base_url = base_url.rstrip("/")
         self.username = username
         self.password = password
         self._client: httpx.AsyncClient | None = None
         self._sid: str | None = None
-    
+
     @property
     def client(self) -> httpx.AsyncClient:
         if self._client is None:
@@ -63,29 +67,29 @@ class QBittorrentClient:
                 follow_redirects=True,
             )
         return self._client
-    
+
     async def login(self) -> bool:
         """Login to qBittorrent Web UI."""
         if self._sid:
             return True
-        
+
         response = await self.client.post(
             f"{self.base_url}/api/v2/auth/login",
             data={"username": self.username, "password": self.password},
             headers={"Referer": self.base_url},
         )
-        
+
         if response.status_code == 200 and response.text == "Ok.":
             # Get session cookie
             self._sid = response.cookies.get("SID")
             return True
-        
+
         return False
-    
-    async def _request(self, method: str, endpoint: str, **kwargs) -> httpx.Response:
+
+    async def _request(self, method: str, endpoint: str, **kwargs: Any) -> httpx.Response:
         """Make authenticated request."""
         await self.login()
-        
+
         cookies = {"SID": self._sid} if self._sid else None
         response = await self.client.request(
             method,
@@ -93,7 +97,7 @@ class QBittorrentClient:
             cookies=cookies,
             **kwargs,
         )
-        
+
         # Handle session expiry
         if response.status_code == 403:
             self._sid = None
@@ -105,10 +109,10 @@ class QBittorrentClient:
                 cookies=cookies,
                 **kwargs,
             )
-        
+
         response.raise_for_status()
         return response
-    
+
     async def add_torrent(
         self,
         magnet_or_url: str,
@@ -119,7 +123,7 @@ class QBittorrentClient:
         use_auto_torrent_management: bool = True,
     ) -> str:
         """Add torrent by magnet link or URL.
-        
+
         Returns:
             Torrent hash (infohash)
         """
@@ -129,18 +133,18 @@ class QBittorrentClient:
             "paused": str(paused).lower(),
             "autoTMM": str(use_auto_torrent_management).lower(),
         }
-        
+
         if save_path:
             data["savepath"] = save_path
         if tags:
             data["tags"] = ",".join(tags)
-        
+
         response = await self._request("POST", "/api/v2/torrents/add", data=data)
-        
+
         # Response is "Ok." on success, hash not returned directly
         # We need to find the torrent by name/category
         return response.text
-    
+
     async def add_torrent_file(
         self,
         torrent_file: bytes,
@@ -151,26 +155,26 @@ class QBittorrentClient:
     ) -> str:
         """Add torrent from .torrent file."""
         files = {"torrents": ("torrent.torrent", torrent_file, "application/x-bittorrent")}
-        
+
         data = {
             "category": category,
             "paused": str(paused).lower(),
         }
-        
+
         if save_path:
             data["savepath"] = save_path
         if tags:
             data["tags"] = ",".join(tags)
-        
+
         response = await self._request(
             "POST",
             "/api/v2/torrents/add",
             data=data,
             files=files,
         )
-        
+
         return response.text
-    
+
     async def get_torrents(
         self,
         category: str | None = None,
@@ -182,10 +186,10 @@ class QBittorrentClient:
             params["category"] = category
         if filter:
             params["filter"] = filter
-        
+
         response = await self._request("GET", "/api/v2/torrents/info", params=params)
         torrents_data = response.json()
-        
+
         return [
             TorrentInfo(
                 hash=t["hash"],
@@ -207,7 +211,7 @@ class QBittorrentClient:
             )
             for t in torrents_data
         ]
-    
+
     async def get_torrent(self, torrent_hash: str) -> TorrentInfo | None:
         """Get specific torrent info."""
         torrents = await self.get_torrents()
@@ -215,7 +219,7 @@ class QBittorrentClient:
             if t.hash == torrent_hash:
                 return t
         return None
-    
+
     async def pause_torrent(self, torrent_hash: str) -> bool:
         """Pause torrent."""
         response = await self._request(
@@ -224,7 +228,7 @@ class QBittorrentClient:
             data={"hashes": torrent_hash},
         )
         return response.text == "Ok."
-    
+
     async def resume_torrent(self, torrent_hash: str) -> bool:
         """Resume torrent."""
         response = await self._request(
@@ -233,7 +237,7 @@ class QBittorrentClient:
             data={"hashes": torrent_hash},
         )
         return response.text == "Ok."
-    
+
     async def delete_torrent(self, torrent_hash: str, delete_files: bool = False) -> bool:
         """Delete torrent."""
         response = await self._request(
@@ -242,7 +246,7 @@ class QBittorrentClient:
             data={"hashes": torrent_hash, "deleteFiles": str(delete_files).lower()},
         )
         return response.text == "Ok."
-    
+
     async def reannounce_torrent(self, torrent_hash: str) -> bool:
         """Force reannounce to trackers."""
         response = await self._request(
@@ -251,7 +255,7 @@ class QBittorrentClient:
             data={"hashes": torrent_hash},
         )
         return response.text == "Ok."
-    
+
     async def set_category(self, torrent_hash: str, category: str) -> bool:
         """Set torrent category."""
         response = await self._request(
@@ -260,7 +264,7 @@ class QBittorrentClient:
             data={"hashes": torrent_hash, "category": category},
         )
         return response.text == "Ok."
-    
+
     async def set_location(self, torrent_hash: str, location: str) -> bool:
         """Set torrent save location."""
         response = await self._request(
@@ -269,26 +273,31 @@ class QBittorrentClient:
             data={"hashes": torrent_hash, "location": location},
         )
         return response.text == "Ok."
-    
+
     async def get_app_version(self) -> str:
         """Get qBittorrent version."""
         response = await self._request("GET", "/api/v2/app/version")
         return response.text
-    
+
     async def get_app_preferences(self) -> dict:
         """Get application preferences."""
         response = await self._request("GET", "/api/v2/app/preferences")
-        return response.json()
-    
-    async def close(self):
+        return cast("dict[Any, Any]", response.json())
+
+    async def close(self) -> None:
         """Close HTTP client."""
         if self._client:
             await self._client.aclose()
             self._client = None
-    
-    async def __aenter__(self):
+
+    async def __aenter__(self) -> "QBittorrentClient":
         await self.login()
         return self
-    
-    async def __aexit__(self, exc_type, exc_val, exc_tb):
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None:
         await self.close()

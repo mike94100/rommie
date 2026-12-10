@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build script for Rommie Docker images
+# Build script for Rommie Docker images (Unified)
 # Usage: ./scripts/build.sh [options]
 
 set -euo pipefail
@@ -11,9 +11,8 @@ cd "$PROJECT_ROOT"
 
 # Default values
 REGISTRY="${REGISTRY:-ghcr.io}"
-IMAGE_NAME="${IMAGE_NAME:-$(basename "$PROJECT_ROOT")}"
+IMAGE_NAME="${IMAGE_NAME:-${GITHUB_REPOSITORY:-rommie}}"
 VERSION="${VERSION:-$(cat pyproject.toml | grep '^version' | head -1 | cut -d'"' -f2)}"
-BUILD_ARGS=()
 PUSH=false
 PLATFORMS="linux/amd64,linux/arm64"
 NO_CACHE=false
@@ -32,7 +31,7 @@ log_error() { echo -e "${RED}[ERROR]${NC} $*"; }
 
 usage() {
     cat << EOF
-Build Rommie Docker Images
+Build Rommie Docker Image (Unified)
 
 Usage: ./scripts/build.sh [options]
 
@@ -40,7 +39,7 @@ Options:
   -r, --registry REGISTRY    Docker registry (default: ghcr.io)
   -n, --name NAME            Image name (default: directory name)
   -v, --version VERSION      Version tag (default: from pyproject.toml)
-  -p, --push                 Push images to registry
+  -p, --push                 Push image to registry
   --platform PLATFORMS       Target platforms (default: linux/amd64,linux/arm64)
   --no-cache                 Build without cache
   -h, --help                 Show this help
@@ -101,7 +100,8 @@ parse_args() {
 build_image() {
     local dockerfile="$1"
     local service="$2"
-    local tag_base="${REGISTRY}/${IMAGE_NAME}/${service}"
+    # Unified image: a single tag namespace (no per-service suffix).
+    local tag_base="${REGISTRY}/${IMAGE_NAME}"
     
     log_info "Building ${service} image..."
     log_info "  Dockerfile: ${dockerfile}"
@@ -143,7 +143,7 @@ build_image() {
 main() {
     parse_args "$@"
     
-    log_info "Building Rommie images"
+    log_info "Building Rommie Unified image"
     log_info "  Registry: ${REGISTRY}"
     log_info "  Image: ${IMAGE_NAME}"
     log_info "  Version: ${VERSION}"
@@ -163,26 +163,22 @@ main() {
         docker buildx use rommie-builder
     fi
     
-    # Build all services
+    # Build unified image
     local failed=0
     
-    build_image "docker/Dockerfile.api" "api" || failed=1
-    build_image "docker/Dockerfile.worker" "worker" || failed=1
-    build_image "docker/Dockerfile.beat" "beat" || failed=1
+    build_image "docker/Dockerfile" "rommie" || failed=1
     
     if [[ $failed -eq 0 ]]; then
-        log_success "All images built successfully!"
+        log_success "Unified image built successfully!"
         
         if [[ "$PUSH" == "true" ]]; then
-            log_info "Images pushed to ${REGISTRY}/${IMAGE_NAME}"
-            log_info "  ${REGISTRY}/${IMAGE_NAME}/api:${VERSION}"
-            log_info "  ${REGISTRY}/${IMAGE_NAME}/worker:${VERSION}"
-            log_info "  ${REGISTRY}/${IMAGE_NAME}/beat:${VERSION}"
+            log_info "Image pushed to ${REGISTRY}/${IMAGE_NAME}"
+            log_info "  ${REGISTRY}/${IMAGE_NAME}:${VERSION}"
         else
-            log_info "Images loaded locally (use --push to push to registry)"
+            log_info "Image loaded locally (use --push to push to registry)"
         fi
     else
-        log_error "Some images failed to build"
+        log_error "Build failed"
         exit 1
     fi
 }

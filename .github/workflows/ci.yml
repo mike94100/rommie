@@ -9,7 +9,7 @@ on:
 
 env:
   PYTHON_VERSION: "3.12"
-  POETRY_VERSION: "1.8.3"
+  POETRY_VERSION: "2.5.2"
 
 jobs:
   # ============================================================
@@ -25,12 +25,9 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-          cache: poetry
-
+      # Poetry must be on PATH before setup-python runs, because the
+      # `cache: poetry` support shells out to `poetry config --list` and
+      # `poetry env use` to resolve/cache the virtualenv.
       - name: Install Poetry
         uses: snok/install-poetry@v1
         with:
@@ -38,8 +35,14 @@ jobs:
           virtualenvs-create: true
           virtualenvs-in-project: true
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: poetry
+
       - name: Install dependencies
-        run: poetry install --with dev --no-interaction
+        run: poetry install --extras dev --no-interaction
 
       - name: Run Ruff (lint)
         run: poetry run ruff check src/ tests/
@@ -63,16 +66,25 @@ jobs:
     name: Unit Tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # Unit tests must stay hermetic at sqlite level, but several import
+    # celery_app/SearchCacheManager which read Valkey URLs at import time;
+    # providing the service keeps future tests from failing on connect.
+    services:
+      valkey:
+        image: valkey/valkey:9-alpine
+        ports: [6379:6379]
+        options: >-
+          --health-cmd "valkey-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-          cache: poetry
-
+      # Poetry must be on PATH before setup-python runs, because the
+      # `cache: poetry` support shells out to `poetry config --list` and
+      # `poetry env use` to resolve/cache the virtualenv.
       - name: Install Poetry
         uses: snok/install-poetry@v1
         with:
@@ -80,18 +92,24 @@ jobs:
           virtualenvs-create: true
           virtualenvs-in-project: true
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: poetry
+
       - name: Install dependencies
-        run: poetry install --with dev --no-interaction
+        run: poetry install --extras dev --no-interaction
 
       - name: Run unit tests
         run: poetry run pytest tests/unit -v --tb=short --cov=src/rommie --cov-report=xml --cov-report=term-missing
         env:
           ROMMIE_CONFIG_PATH: /dev/null  # Use env vars only for tests
           ROMMIE_APP__ENV: test
-          ROMMIE_DATABASE__URL: sqlite+aiosqlite:///:memory:
+          ROMMIE_DATABASE__URL: "sqlite+aiosqlite:///:memory:"
           ROMMIE_VALKEY__URL: valkey://localhost:6379/0
-          ROMMIE_CELERY__BROKER_URL: valkey://localhost:6379/1
-          ROMMIE_CELERY__RESULT_BACKEND: valkey://localhost:6379/2
+          ROMMIE_CELERY__BROKER_URL: redis://localhost:6379/1
+          ROMMIE_CELERY__RESULT_BACKEND: redis://localhost:6379/2
 
       - name: Upload coverage
         uses: codecov/codecov-action@v4
@@ -109,7 +127,7 @@ jobs:
     timeout-minutes: 30
     services:
       postgres:
-        image: postgres:16-alpine
+        image: postgres:18-alpine
         env:
           POSTGRES_DB: rommie
           POSTGRES_USER: rommie
@@ -122,7 +140,7 @@ jobs:
           --health-retries 5
 
       valkey:
-        image: valkey/valkey:8-alpine
+        image: valkey/valkey:9-alpine
         ports: [6379:6379]
         options: >-
           --health-cmd "valkey-cli ping"
@@ -134,12 +152,9 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-          cache: poetry
-
+      # Poetry must be on PATH before setup-python runs, because the
+      # `cache: poetry` support shells out to `poetry config --list` and
+      # `poetry env use` to resolve/cache the virtualenv.
       - name: Install Poetry
         uses: snok/install-poetry@v1
         with:
@@ -147,14 +162,31 @@ jobs:
           virtualenvs-create: true
           virtualenvs-in-project: true
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: poetry
+
       - name: Install dependencies
-        run: poetry install --with dev --no-interaction
+        run: poetry install --extras dev --no-interaction
 
       - name: Wait for services
         run: |
-          sleep 5
-          pg_isready -h localhost -p 5432 -U rommie -d rommie
-          valkey-cli -h localhost -p 6379 ping
+          # pg_isready is preinstalled on the runner; valkey-cli is not (it
+          # only exists inside the service container), so ping Valkey with
+          # the valkey PyPI client installed above. Service containers
+          # already gate on healthchecks; this is a belt-and-braces wait.
+          for i in $(seq 1 15); do
+            if pg_isready -h localhost -p 5432 -U rommie -d rommie && \
+               poetry run python -c "import valkey; assert valkey.Valkey.from_url('redis://localhost:6379').ping()"; then
+              echo "services ready"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "services did not become ready in time"
+          exit 1
 
       - name: Run migrations
         run: poetry run alembic upgrade head
@@ -168,8 +200,8 @@ jobs:
           ROMMIE_APP__ENV: test
           ROMMIE_DATABASE__URL: postgresql+asyncpg://rommie:testpass@localhost:5432/rommie
           ROMMIE_VALKEY__URL: valkey://localhost:6379/0
-          ROMMIE_CELERY__BROKER_URL: valkey://localhost:6379/1
-          ROMMIE_CELERY__RESULT_BACKEND: valkey://localhost:6379/2
+          ROMMIE_CELERY__BROKER_URL: redis://localhost:6379/1
+          ROMMIE_CELERY__RESULT_BACKEND: redis://localhost:6379/2
           ROMMIE_ROMM__URL: http://localhost:8080
           ROMMIE_ROMM__API_KEY: test
 
@@ -194,15 +226,20 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      # pnpm must be on PATH before setup-node runs, because the
+      # `cache: "pnpm"` support shells out to `pnpm store path` to
+      # resolve the store directory.
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.9
+
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
           node-version: "20"
           cache: "pnpm"
           cache-dependency-path: web/pnpm-lock.yaml
-
-      - name: Install pnpm
-        run: corepack enable pnpm
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
@@ -214,7 +251,7 @@ jobs:
         run: pnpm run typecheck
 
       - name: Run unit tests
-        run: pnpm run test:unit --coverage
+        run: pnpm run test:unit
 
       - name: Build
         run: pnpm run build
@@ -230,7 +267,7 @@ jobs:
     if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     services:
       postgres:
-        image: postgres:16-alpine
+        image: postgres:18-alpine
         env:
           POSTGRES_DB: rommie
           POSTGRES_USER: rommie
@@ -243,7 +280,7 @@ jobs:
           --health-retries 5
 
       valkey:
-        image: valkey/valkey:8-alpine
+        image: valkey/valkey:9-alpine
         ports: [6379:6379]
         options: >-
           --health-cmd "valkey-cli ping"
@@ -255,12 +292,9 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-          cache: poetry
-
+      # Poetry must be on PATH before setup-python runs, because the
+      # `cache: poetry` support shells out to `poetry config --list` and
+      # `poetry env use` to resolve/cache the virtualenv.
       - name: Install Poetry
         uses: snok/install-poetry@v1
         with:
@@ -268,8 +302,22 @@ jobs:
           virtualenvs-create: true
           virtualenvs-in-project: true
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: poetry
+
       - name: Install backend dependencies
-        run: poetry install --with dev --no-interaction
+        run: poetry install --extras dev --no-interaction
+
+      # pnpm must be on PATH before setup-node runs, because the
+      # `cache: "pnpm"` support shells out to `pnpm store path` to
+      # resolve the store directory.
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.9
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -277,9 +325,6 @@ jobs:
           node-version: "20"
           cache: "pnpm"
           cache-dependency-path: web/pnpm-lock.yaml
-
-      - name: Install pnpm
-        run: corepack enable pnpm
 
       - name: Install frontend dependencies
         working-directory: ./web
@@ -299,6 +344,9 @@ jobs:
         env:
           ROMMIE_DATABASE__URL: postgresql+asyncpg://rommie:testpass@localhost:5432/rommie
 
+      # NOTE: API-only (no Celery worker/beat) - e2e smoke scope is landing +
+      # health checks against the SPA the API serves; background-task flows
+      # are covered by unit/integration tests, not here.
       - name: Start API
         run: |
           poetry run uvicorn rommie.main:app --host 0.0.0.0 --port 8000 &
@@ -306,11 +354,13 @@ jobs:
           curl -f http://localhost:8000/api/health
         env:
           ROMMIE_CONFIG_PATH: /dev/null
-          ROMMIE_APP__ENV: test
+          # production: enables SPA serving from web/dist (built above) so
+          # Playwright hits the real combined deployment on :8000
+          ROMMIE_APP__ENV: production
           ROMMIE_DATABASE__URL: postgresql+asyncpg://rommie:testpass@localhost:5432/rommie
           ROMMIE_VALKEY__URL: valkey://localhost:6379/0
-          ROMMIE_CELERY__BROKER_URL: valkey://localhost:6379/1
-          ROMMIE_CELERY__RESULT_BACKEND: valkey://localhost:6379/2
+          ROMMIE_CELERY__BROKER_URL: redis://localhost:6379/1
+          ROMMIE_CELERY__RESULT_BACKEND: redis://localhost:6379/2
           ROMMIE_AUTH__MODE: single
           ROMMIE_AUTH__ADMIN_API_KEY: test-key
 
@@ -341,6 +391,27 @@ jobs:
     timeout-minutes: 20
     needs: [lint-and-type, unit-tests, integration-tests]
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_DB: rommie
+          POSTGRES_USER: rommie
+          POSTGRES_PASSWORD: testpass
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U rommie -d rommie"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+      valkey:
+        image: valkey/valkey:9-alpine
+        ports: [6379:6379]
+        options: >-
+          --health-cmd "valkey-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -348,42 +419,48 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Build API image
+      - name: Build unified image
         uses: docker/build-push-action@v5
         with:
           context: .
-          file: docker/Dockerfile.api
+          file: docker/Dockerfile
           push: false
           load: true
-          tags: rommie-api:test
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-      - name: Build Worker image
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          file: docker/Dockerfile.worker
-          push: false
-          load: true
-          tags: rommie-worker:test
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-      - name: Build Beat image
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          file: docker/Dockerfile.beat
-          push: false
-          load: true
-          tags: rommie-beat:test
+          tags: rommie:test
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
       - name: Test docker-compose
         run: |
           docker compose -f docker/docker-compose.yml config --quiet
+
+      # Boot the built image against the service containers and assert the
+      # API actually serves. This is the step that catches entrypoint,
+      # migration, and missing-dependency breakage that a plain image
+      # build cannot see.
+      - name: Boot built image (smoke)
+        run: |
+          docker run -d --name rommie-boot --network host \
+            -e ROMMIE_CONFIG_PATH=/dev/null \
+            -e ROMMIE_APP__ENV=production \
+            -e ROMMIE_AUTH__MODE=single \
+            -e ROMMIE_AUTH__ADMIN_API_KEY=ci-smoke-key \
+            -e ROMMIE_DATABASE__URL=postgresql+asyncpg://rommie:testpass@127.0.0.1:5432/rommie \
+            -e ROMMIE_VALKEY__URL=valkey://127.0.0.1:6379/0 \
+            -e ROMMIE_CELERY__BROKER_URL=redis://127.0.0.1:6379/1 \
+            -e ROMMIE_CELERY__RESULT_BACKEND=redis://127.0.0.1:6379/2 \
+            rommie:test
+          for i in $(seq 1 30); do
+            if curl -fs http://127.0.0.1:8000/api/health; then
+              echo "boot smoke OK"
+              docker rm -f rommie-boot
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "boot smoke FAILED - container logs:"
+          docker logs rommie-boot
+          exit 1
 
   # ============================================================
   # Release
@@ -403,16 +480,19 @@ jobs:
         with:
           fetch-depth: 0
 
+      # Poetry must be on PATH before setup-python runs, because the
+      # `cache: poetry` support shells out to `poetry config --list` and
+      # `poetry env use` to resolve/cache the virtualenv.
+      - name: Install Poetry
+        uses: snok/install-poetry@v1
+        with:
+          version: ${{ env.POETRY_VERSION }}
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: poetry
-
-      - name: Install Poetry
-        uses: snok/install-poetry@v1
-        with:
-          version: ${{ env.POETRY_VERSION }}
 
       - name: Get version
         id: version
@@ -439,38 +519,14 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push API
+      - name: Build and push unified image
         uses: docker/build-push-action@v5
         with:
           context: .
-          file: docker/Dockerfile.api
+          file: docker/Dockerfile
           push: true
           tags: |
-            ghcr.io/${{ github.repository }}/api:${{ steps.version.outputs.version }}
-            ghcr.io/${{ github.repository }}/api:latest
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-      - name: Build and push Worker
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          file: docker/Dockerfile.worker
-          push: true
-          tags: |
-            ghcr.io/${{ github.repository }}/worker:${{ steps.version.outputs.version }}
-            ghcr.io/${{ github.repository }}/worker:latest
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-      - name: Build and push Beat
-        uses: docker/build-push-action@v5
-        with:
-          context: .
-          file: docker/Dockerfile.beat
-          push: true
-          tags: |
-            ghcr.io/${{ github.repository }}/beat:${{ steps.version.outputs.version }}
-            ghcr.io/${{ github.repository }}/beat:latest
+            ghcr.io/${{ github.repository }}:${{ steps.version.outputs.version }}
+            ghcr.io/${{ github.repository }}:latest
           cache-from: type=gha
           cache-to: type=gha,mode=max

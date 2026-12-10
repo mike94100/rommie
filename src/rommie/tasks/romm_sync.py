@@ -1,10 +1,10 @@
 """RomM sync Celery tasks."""
 
 import asyncio
-from celery import shared_task
+from datetime import UTC, datetime
+from typing import Any
+
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
-from datetime import datetime, timezone
 
 from rommie.celery_app import celery_app
 from rommie.database import db
@@ -16,14 +16,14 @@ logger = get_logger(__name__)
 
 
 @celery_app.task(bind=True, max_retries=2, default_retry_delay=300)
-def romm_full_sync_task(self, triggered_by: str = "schedule") -> dict:
+def romm_full_sync_task(self: Any, triggered_by: str = "schedule") -> dict:
     """Full RomM library sync."""
     return asyncio.run(_romm_full_sync_async(triggered_by))
 
 
 async def _romm_full_sync_async(triggered_by: str) -> dict:
     db.initialize()
-    
+
     async with db.session() as session:
         # Create sync log entry
         sync_log = RomMSyncLog(
@@ -33,45 +33,43 @@ async def _romm_full_sync_async(triggered_by: str) -> dict:
         session.add(sync_log)
         await session.commit()
         await session.refresh(sync_log)
-        
+
         try:
             client = RomMClient()
-            
+
             # Fetch all games from RomM
             games_added = 0
             games_updated = 0
             games_removed = 0
-            
+
             # Get existing game IDs in our DB
             existing_result = await session.execute(select(RomMGame.id))
-            existing_ids = set(row[0] for row in existing_result.all())
-            
+            existing_ids = {row[0] for row in existing_result.all()}
+
             seen_ids = set()
-            
+
             # Paginate through RomM library
             page = 1
             page_size = 100
-            
+
             while True:
                 response = await client.get_library(page=page, limit=page_size)
                 games = response.get("games", [])
-                
+
                 if not games:
                     break
-                
+
                 for game_data in games:
                     romm_id = game_data.get("id")
                     if not romm_id:
                         continue
-                    
+
                     seen_ids.add(romm_id)
-                    
+
                     # Check if exists
-                    result = await session.execute(
-                        select(RomMGame).where(RomMGame.id == romm_id)
-                    )
+                    result = await session.execute(select(RomMGame).where(RomMGame.id == romm_id))
                     existing_game = result.scalar_one_or_none()
-                    
+
                     if existing_game:
                         # Update
                         _update_game_from_romm(existing_game, game_data)
@@ -81,132 +79,190 @@ async def _romm_full_sync_async(triggered_by: str) -> dict:
                         new_game = _create_game_from_romm(game_data)
                         session.add(new_game)
                         games_added += 1
-                
+
                 page += 1
-                
+
                 # Check if we got fewer than page_size (last page)
                 if len(games) < page_size:
                     break
-            
+
             # Remove games no longer in RomM
             removed_ids = existing_ids - seen_ids
             if removed_ids:
                 for rid in removed_ids:
-                    result = await session.execute(
-                        select(RomMGame).where(RomMGame.id == rid)
-                    )
+                    result = await session.execute(select(RomMGame).where(RomMGame.id == rid))
                     game = result.scalar_one_or_none()
                     if game:
                         await session.delete(game)
                         games_removed += 1
-            
+
             await session.commit()
-            
+
             # Update sync log
             sync_log.status = "completed"
             sync_log.games_added = games_added
             sync_log.games_updated = games_updated
             sync_log.games_removed = games_removed
-            sync_log.completed_at = datetime.now(timezone.utc)
+            sync_log.completed_at = datetime.now(UTC)
             await session.commit()
-            
+
             logger.info(
                 "RomM full sync completed",
                 added=games_added,
                 updated=games_updated,
                 removed=games_removed,
             )
-            
+
             return {
                 "success": True,
                 "games_added": games_added,
                 "games_updated": games_updated,
                 "games_removed": games_removed,
             }
-            
+
         except Exception as e:
             logger.exception("RomM full sync failed", error=str(e))
-            
+
             sync_log.status = "failed"
             sync_log.error_message = str(e)
-            sync_log.completed_at = datetime.now(timezone.utc)
+            sync_log.completed_at = datetime.now(UTC)
             await session.commit()
-            
+
             return {"success": False, "error": str(e)}
 
 
 @celery_app.task(bind=True, max_retries=2, default_retry_delay=300)
-def romm_incremental_sync_task(self) -> dict:
+def romm_incremental_sync_task(self: Any) -> dict:
     """Incremental RomM library sync (only changed games)."""
     return asyncio.run(_romm_incremental_sync_async())
 
 
+def _payload_timestamp(game_data: dict) -> datetime | None:
+    """Best-effort parse of a RomM payload's updated timestamp, if it carries one."""
+    for key in ("updatedAt", "updated_at", "modifiedAt", "modified_at"):
+        value = game_data.get(key)
+        if isinstance(value, datetime):
+            return value if value.tzinfo else value.replace(tzinfo=UTC)
+        if isinstance(value, str) and value:
+            try:
+                parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+    return None
+
+
 async def _romm_incremental_sync_async() -> dict:
+    """Incremental sync: upsert changed games without deleting anything.
+
+    RomM's library endpoint has no ``modified_since`` filter, so this pages
+    through the library like a full sync but only writes games whose payload
+    timestamp is newer than the last completed sync (when the payload carries
+    one). Deletions are deliberately not inferred — that remains the full
+    sync's job. If payloads carry no timestamp, every game is upserted.
+    """
     db.initialize()
-    
+
     async with db.session() as session:
-        sync_log = RomMSyncLog(
-            sync_type="incremental",
-            status="started",
+        last_sync_result = await session.execute(
+            select(RomMSyncLog)
+            .where(RomMSyncLog.status == "completed")
+            .order_by(RomMSyncLog.completed_at.desc())
+            .limit(1)
         )
+        last_sync = last_sync_result.scalar_one_or_none()
+        since = last_sync.completed_at if last_sync else None
+        if since is not None and since.tzinfo is None:
+            since = since.replace(tzinfo=UTC)
+
+        sync_log = RomMSyncLog(sync_type="incremental", status="started")
         session.add(sync_log)
         await session.commit()
         await session.refresh(sync_log)
-        
+
+        client = RomMClient()
         try:
-            client = RomMClient()
-            
             games_added = 0
             games_updated = 0
-            games_removed = 0
-            
-            # Get last sync time
-            last_sync_result = await session.execute(
-                select(RomMSyncLog)
-                .where(RomMSyncLog.status == "completed")
-                .order_by(RomMSyncLog.completed_at.desc())
-                .limit(1)
-            )
-            last_sync = result.scalar_one_or_none()
-            
-            if last_sync and last_sync.completed_at:
-                # Use modified_since parameter
-                # Note: RomM API needs to support this
-                pass
-            
-            # For now, fall back to full sync
-            # TODO: Implement incremental when RomM API supports it
-            result = await _romm_full_sync_async("incremental")
-            
-            sync_log.status = "completed"
-            sync_log.games_added = result.get("games_added", 0)
-            sync_log.games_updated = result.get("games_updated", 0)
-            sync_log.games_removed = result.get("games_removed", 0)
-            sync_log.completed_at = datetime.now(timezone.utc)
+            games_skipped = 0
+
+            page = 1
+            page_size = 100
+            while True:
+                response = await client.get_library(page=page, limit=page_size)
+                games = response.get("games", [])
+                if not games:
+                    break
+
+                for game_data in games:
+                    romm_id = game_data.get("id")
+                    if not romm_id:
+                        continue
+
+                    changed_at = _payload_timestamp(game_data)
+                    if since is not None and changed_at is not None and changed_at <= since:
+                        games_skipped += 1
+                        continue
+
+                    result = await session.execute(select(RomMGame).where(RomMGame.id == romm_id))
+                    existing_game = result.scalar_one_or_none()
+                    if existing_game:
+                        _update_game_from_romm(existing_game, game_data)
+                        games_updated += 1
+                    else:
+                        session.add(_create_game_from_romm(game_data))
+                        games_added += 1
+
+                if len(games) < page_size:
+                    break
+                page += 1
+
             await session.commit()
-            
-            return result
-            
+
+            sync_log.status = "completed"
+            sync_log.games_added = games_added
+            sync_log.games_updated = games_updated
+            sync_log.games_removed = 0
+            sync_log.completed_at = datetime.now(UTC)
+            await session.commit()
+
+            logger.info(
+                "RomM incremental sync completed",
+                added=games_added,
+                updated=games_updated,
+                skipped=games_skipped,
+                since=since.isoformat() if since else None,
+            )
+            return {
+                "success": True,
+                "games_added": games_added,
+                "games_updated": games_updated,
+                "games_removed": 0,
+                "games_skipped": games_skipped,
+            }
+
         except Exception as e:
             logger.exception("RomM incremental sync failed", error=str(e))
-            
+
             sync_log.status = "failed"
             sync_log.error_message = str(e)
-            sync_log.completed_at = datetime.now(timezone.utc)
+            sync_log.completed_at = datetime.now(UTC)
             await session.commit()
-            
+
             return {"success": False, "error": str(e)}
+        finally:
+            await client.close()
 
 
 @celery_app.task(bind=True, max_retries=1, default_retry_delay=60)
-def romm_event_driven_sync_task(self, game_ids: list[str]) -> dict:
+def romm_event_driven_sync_task(self: Any, game_ids: list[str]) -> dict:
     """Event-driven sync for specific games after download."""
     return asyncio.run(_romm_event_driven_sync_async(game_ids))
 
 
 async def _romm_event_driven_sync_async(game_ids: list[str]) -> dict:
     db.initialize()
-    
+
     async with db.session() as session:
         sync_log = RomMSyncLog(
             sync_type="event_driven",
@@ -215,24 +271,22 @@ async def _romm_event_driven_sync_async(game_ids: list[str]) -> dict:
         session.add(sync_log)
         await session.commit()
         await session.refresh(sync_log)
-        
+
         try:
             client = RomMClient()
-            
+
             games_added = 0
             games_updated = 0
-            
+
             for game_id in game_ids:
                 try:
                     game_data = await client.get_game(game_id)
                     if not game_data:
                         continue
-                    
-                    result = await session.execute(
-                        select(RomMGame).where(RomMGame.id == game_id)
-                    )
+
+                    result = await session.execute(select(RomMGame).where(RomMGame.id == game_id))
                     existing_game = result.scalar_one_or_none()
-                    
+
                     if existing_game:
                         _update_game_from_romm(existing_game, game_data)
                         games_updated += 1
@@ -240,32 +294,32 @@ async def _romm_event_driven_sync_async(game_ids: list[str]) -> dict:
                         new_game = _create_game_from_romm(game_data)
                         session.add(new_game)
                         games_added += 1
-                        
+
                 except Exception as e:
                     logger.warning("Failed to sync game", game_id=game_id, error=str(e))
-            
+
             await session.commit()
-            
+
             sync_log.status = "completed"
             sync_log.games_added = games_added
             sync_log.games_updated = games_updated
-            sync_log.completed_at = datetime.now(timezone.utc)
+            sync_log.completed_at = datetime.now(UTC)
             await session.commit()
-            
+
             return {
                 "success": True,
                 "games_added": games_added,
                 "games_updated": games_updated,
             }
-            
+
         except Exception as e:
             logger.exception("RomM event-driven sync failed", error=str(e))
-            
+
             sync_log.status = "failed"
             sync_log.error_message = str(e)
-            sync_log.completed_at = datetime.now(timezone.utc)
+            sync_log.completed_at = datetime.now(UTC)
             await session.commit()
-            
+
             return {"success": False, "error": str(e)}
 
 
@@ -316,8 +370,7 @@ def _update_game_from_romm(game: RomMGame, game_data: dict) -> None:
     game.metadata_links = game_data.get("metadataLinks", game.metadata_links)
     game.dat_name = game_data.get("datName", game.dat_name)
     game.dat_source = game_data.get("datSource", game.dat_source)
-    game.updated_at = datetime.now(timezone.utc)
+    game.updated_at = datetime.now(UTC)
 
 
 # Import at bottom to avoid circular imports
-from datetime import datetime, timezone

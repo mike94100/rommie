@@ -1,10 +1,11 @@
 """Cryptographic hash utilities."""
 
-import hashlib
 import binascii
-import xxhash
+import hashlib
 from pathlib import Path
-from typing import BinaryIO
+from typing import Any
+
+import xxhash
 
 
 def calculate_crc32(file_path: str | Path, chunk_size: int = 1024 * 1024) -> str:
@@ -18,7 +19,7 @@ def calculate_crc32(file_path: str | Path, chunk_size: int = 1024 * 1024) -> str
 
 def calculate_md5(file_path: str | Path, chunk_size: int = 1024 * 1024) -> str:
     """Calculate MD5 hash of a file."""
-    hash_obj = hashlib.md5()
+    hash_obj = hashlib.md5(usedforsecurity=False)  # ROM identification hash, not security
     with open(file_path, "rb") as f:
         while chunk := f.read(chunk_size):
             hash_obj.update(chunk)
@@ -27,7 +28,7 @@ def calculate_md5(file_path: str | Path, chunk_size: int = 1024 * 1024) -> str:
 
 def calculate_sha1(file_path: str | Path, chunk_size: int = 1024 * 1024) -> str:
     """Calculate SHA1 hash of a file."""
-    hash_obj = hashlib.sha1()
+    hash_obj = hashlib.sha1(usedforsecurity=False)  # ROM identification hash, not security
     with open(file_path, "rb") as f:
         while chunk := f.read(chunk_size):
             hash_obj.update(chunk)
@@ -58,36 +59,38 @@ def calculate_hashes(
     chunk_size: int = 1024 * 1024,
 ) -> dict[str, str]:
     """Calculate multiple hashes for a file in a single pass.
-    
+
     Args:
         file_path: Path to the file
         algorithms: List of algorithms to calculate.
                     Supported: crc32, md5, sha1, sha256, xxh64
                     Default: all
         chunk_size: Read chunk size in bytes
-    
+
     Returns:
         Dictionary of algorithm -> hash
     """
     if algorithms is None:
         algorithms = ["crc32", "md5", "sha1", "sha256"]
-    
-    # Initialize hash objects
-    hash_objects = {}
+
+    # Initialize hash objects (md5/sha1 are ROM identifiers, not security)
+    hash_objects: dict[str, Any] = {}
     for algo in algorithms:
         if algo == "crc32":
             hash_objects[algo] = 0  # CRC32 uses integer
         elif algo == "md5":
-            hash_objects[algo] = hashlib.md5()
+            hash_objects[algo] = hashlib.md5(usedforsecurity=False)
         elif algo == "sha1":
-            hash_objects[algo] = hashlib.sha1()
+            hash_objects[algo] = hashlib.sha1(
+                usedforsecurity=False
+            )  # ROM identification hash, not security
         elif algo == "sha256":
             hash_objects[algo] = hashlib.sha256()
         elif algo == "xxh64":
             hash_objects[algo] = xxhash.xxh64()
         else:
             raise ValueError(f"Unsupported algorithm: {algo}")
-    
+
     # Single pass through file
     with open(file_path, "rb") as f:
         while chunk := f.read(chunk_size):
@@ -96,7 +99,7 @@ def calculate_hashes(
                     hash_objects[algo] = binascii.crc32(chunk, obj)
                 else:
                     obj.update(chunk)
-    
+
     # Finalize hashes
     results = {}
     for algo, obj in hash_objects.items():
@@ -104,7 +107,7 @@ def calculate_hashes(
             results[algo] = format(obj & 0xFFFFFFFF, "08x")
         else:
             results[algo] = obj.hexdigest()
-    
+
     return results
 
 
@@ -114,26 +117,26 @@ def verify_hashes(
     algorithms: list[str] | None = None,
 ) -> dict[str, bool]:
     """Verify file hashes against expected values.
-    
+
     Args:
         file_path: Path to the file
         expected_hashes: Dictionary of algorithm -> expected hash
         algorithms: Algorithms to verify (default: all in expected_hashes)
-    
+
     Returns:
         Dictionary of algorithm -> verification result (True/False)
     """
     if algorithms is None:
         algorithms = list(expected_hashes.keys())
-    
+
     actual_hashes = calculate_hashes(file_path, algorithms)
-    
+
     results = {}
     for algo in algorithms:
         expected = expected_hashes.get(algo, "").lower()
         actual = actual_hashes.get(algo, "").lower()
         results[algo] = expected == actual if expected else False
-    
+
     return results
 
 
@@ -144,6 +147,7 @@ async def calculate_hashes_async(
 ) -> dict[str, str]:
     """Async version of calculate_hashes."""
     import asyncio
+
     return await asyncio.to_thread(calculate_hashes, file_path, algorithms, chunk_size)
 
 
@@ -154,4 +158,5 @@ async def verify_hashes_async(
 ) -> dict[str, bool]:
     """Async version of verify_hashes."""
     import asyncio
+
     return await asyncio.to_thread(verify_hashes, file_path, expected_hashes, algorithms)

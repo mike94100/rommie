@@ -17,34 +17,21 @@ Self-hosted ROM management application with RomM integration, external search AP
 
 ## Architecture
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                      Docker Network                              │
-├─────────────┬─────────────┬─────────────┬───────────┬───────────┤
-│   rommie    │   valkey    │  postgres   │ qbittorrent│  romm    │
-│  (api)      │  (cache/    │  (primary)  │ (optional) │ (ext)    │
-│             │   broker)   │             │            │ (API)    │
-├─────────────┼─────────────┼─────────────┼───────────┼───────────┤
-│  rommie     │             │             │            │          │
-│  (worker)   │             │             │            │          │
-│             │             │             │            │          │
-├─────────────┼─────────────┼─────────────┼───────────┼───────────┤
-│  rommie     │             │             │            │          │
-│  (beat)     │             │             │            │          │
-│             │             │             │            │          │
-└─────────────┴─────────────┴─────────────┴───────────┴───────────┘
-       │
-       ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                    Mounted Volumes                               │
-├─────────────────────────────────────────────────────────────────┤
-│  /data/postgres         - PostgreSQL data                        │
-│  /data/valkey           - Valkey persistence                     │
-│  /roms                  - RomM library (read-only)               │
-│  /downloads             - Staging area for downloads             │
-│  /config                - Configuration files (config.toml)      │
-└─────────────────────────────────────────────────────────────────┘
-```
+One unified `rommie` container runs the API (which also serves the built web
+SPA in production), Celery worker, and Celery beat — see `docker/entrypoint.sh`.
+Sidecars are PostgreSQL (primary DB) and Valkey (cache + Celery broker);
+RomM and qBittorrent are external services Rommie talks to over HTTP.
+
+Mounted volumes (paths resolve relative to `docker/docker-compose.yml` —
+verify with `docker compose config` before first run):
+
+| Container path | Purpose |
+|---|---|
+| `./data/postgres` | PostgreSQL data |
+| `./data/valkey` | Valkey persistence |
+| `${ROMM_LIBRARY_PATH:-/mnt/roms}:/roms` | RomM library (read-write: verified downloads are placed here) |
+| `./downloads` | Download staging area |
+| `./config:/config:ro` | `config.toml` (read-only) |
 
 ## Quick Start
 
@@ -116,8 +103,9 @@ docker compose -f docker/docker-compose.yml -f docker/docker-compose.dev.yml up 
 ### Access
 
 - **API**: http://localhost:8000
-- **API Docs**: http://localhost:8000/docs
-- **Frontend (dev)**: http://localhost:5173
+- **Web app**: http://localhost:8000 (served by the API container)
+- **API Docs**: http://localhost:8000/docs (disabled when `ROMMIE_APP__ENV=production`)
+- **Frontend (dev)**: http://localhost:5173 (Vite, only in the dev compose)
 - **qBittorrent**: http://localhost:8080
 - **pgAdmin (dev)**: http://localhost:5050
 - **Valkey Commander (dev)**: http://localhost:8081
@@ -139,11 +127,11 @@ See `config.toml.example` for all available options.
 ### Setup
 
 ```bash
-# Install Poetry
-pip install poetry
+# Install Poetry (2.5.2 — matches poetry.lock, CI, and the Docker image)
+pip install poetry==2.5.2
 
 # Install dependencies
-poetry install --with dev
+poetry install --extras dev
 
 # Install pre-commit hooks
 poetry run pre-commit install
@@ -158,11 +146,17 @@ poetry run alembic upgrade head
 # Unit tests
 poetry run pytest tests/unit -v
 
-# Integration tests (requires Docker)
+# Integration tests (real PostgreSQL via ROMMIE_DATABASE__URL, or Docker/testcontainers)
 poetry run pytest tests/integration -v
 
-# All tests with coverage
+# All backend tests with coverage
 poetry run pytest --cov=src/rommie
+
+# Frontend tests (from web/, pnpm via corepack)
+corepack pnpm install
+corepack pnpm run test:unit
+corepack pnpm exec playwright install chromium   # once, for e2e
+corepack pnpm run test:e2e                        # needs a running app (PLAYWRIGHT_BASE_URL)
 ```
 
 ### Code Quality

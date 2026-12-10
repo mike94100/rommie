@@ -1,4 +1,4 @@
-import { Search, Gamepad2, Download, Shield, ArrowRight } from 'lucide-react'
+import { Search, Gamepad2, Download, Shield, ArrowRight, Server } from 'lucide-react'
 import { Link } from 'react-router-dom'
 
 export function LandingPage() {

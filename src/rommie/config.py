@@ -5,10 +5,14 @@ Environment variables use double underscore (__) for nesting.
 Example: ROMMIE_AUTH__OIDC__ISSUER=https://auth.example.com
 """
 
+from __future__ import annotations
+
+import copy
+import json
 import os
-from pathlib import Path
-from typing import Any
 from functools import lru_cache
+from pathlib import Path
+from typing import Any, get_args, get_origin
 
 import tomli
 import tomli_w
@@ -113,12 +117,12 @@ class DatabaseConfig(BaseModel):
 
 
 class CeleryConfig(BaseModel):
-    broker_url: str = "valkey://valkey:6379/1"
-    result_backend: str = "valkey://valkey:6379/2"
+    broker_url: str = "redis://valkey:6379/1"  # kombu has no valkey transport
+    result_backend: str = "redis://valkey:6379/2"
     task_serializer: str = "json"
     result_serializer: str = "json"
     timezone: str = "UTC"
-    beat_schedule: dict = Field(default_factory=dict)
+    beat_schedule: dict[str, Any] = Field(default_factory=dict)
 
 
 class AppriseConfig(BaseModel):
@@ -141,16 +145,107 @@ class DATNamingConfig(BaseModel):
     console_overrides: dict[str, str] = Field(default_factory=dict)
 
 
+def _field_annotation(path: list[str]) -> Any:
+    """Return the pydantic field annotation for a nested Settings path, or None."""
+    model: type[BaseModel] | None = Settings
+    annotation: Any = None
+    for part in path:
+        if model is None:
+            return None
+        field = model.model_fields.get(part)
+        if field is None:
+            return None
+        annotation = field.annotation
+        args = [a for a in get_args(annotation) if a is not type(None)]
+        target = args[0] if len(args) == 1 else annotation
+        model = target if isinstance(target, type) and issubclass(target, BaseModel) else None
+    return annotation
+
+
+def _coerce_env_value(value: str, path: list[str]) -> Any:
+    """Coerce a ROMMIE_* env string to the shape its Settings field expects."""
+    annotation = _field_annotation(path)
+    origin = get_origin(annotation)
+    text = value.strip()
+    if origin is list or annotation is list:
+        if text.startswith("["):
+            try:
+                return json.loads(text)
+            except json.JSONDecodeError:
+                pass
+        return [item.strip() for item in text.split(",") if item.strip()] if text else []
+    if (origin is dict or annotation is dict) and text.startswith("{"):
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            pass
+    return value
+
+
+def _env_overrides() -> dict[str, Any]:
+    """Collect ROMMIE_<SECTION>__<KEY> env vars as a nested override dict.
+
+    pydantic-settings treats init kwargs (here: the TOML dict) as higher
+    priority than env vars, so an explicit overlay is required for the
+    documented behaviour that environment variables override config.toml.
+    """
+    overrides: dict[str, Any] = {}
+    prefix = "ROMMIE_"
+    for env_key, value in sorted(os.environ.items()):
+        upper_key = env_key.upper()
+        if not upper_key.startswith(prefix):
+            continue
+        parts = [part.lower() for part in upper_key[len(prefix) :].split("__") if part]
+        if not parts or parts == ["config_path"]:
+            continue
+        node: dict[str, Any] = overrides
+        for part in parts[:-1]:
+            existing = node.get(part)
+            if not isinstance(existing, dict):
+                existing = {}
+                node[part] = existing
+            node = existing
+        node[parts[-1]] = _coerce_env_value(value, parts)
+    return overrides
+
+
+def _validate_without_env(merged: dict[str, Any]) -> Settings:
+    """Validate an already-merged dict without pydantic-settings re-reading ROMMIE_* env.
+
+    ``model_validate`` on a ``BaseSettings`` subclass still consults the env
+    source (and can fail parsing values we already overlaid correctly), so
+    temporarily lift the ROMMIE_* variables for the validation call only.
+    """
+    saved = {
+        key: os.environ.pop(key) for key in list(os.environ) if key.upper().startswith("ROMMIE_")
+    }
+    try:
+        return Settings.model_validate(merged)
+    finally:
+        os.environ.update(saved)
+
+
+def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    """Overlay ``override`` onto ``base`` recursively (override wins)."""
+    merged = copy.deepcopy(base)
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _deep_merge(merged[key], value)
+        else:
+            merged[key] = copy.deepcopy(value)
+    return merged
+
+
 class Settings(BaseSettings):
     """Main settings class with config.toml + env var support."""
-    
+
     model_config = SettingsConfigDict(
         env_prefix="ROMMIE_",
         env_nested_delimiter="__",
         case_sensitive=False,
         extra="ignore",
     )
-    
+
     app: AppConfig = Field(default_factory=AppConfig)
     auth: AuthSettings = Field(default_factory=AuthSettings)
     romm: RomMConfig = Field(default_factory=RomMConfig)
@@ -162,48 +257,51 @@ class Settings(BaseSettings):
     celery: CeleryConfig = Field(default_factory=CeleryConfig)
     apprise: AppriseConfig = Field(default_factory=AppriseConfig)
     dat_naming: DATNamingConfig = Field(default_factory=DATNamingConfig)
-    
+
     # Internal: path to config file
     _config_path: Path | None = None
-    
+
     @field_validator("auth", mode="before")
     @classmethod
     def parse_auth(cls, v: Any) -> Any:
         if isinstance(v, dict):
             return AuthSettings(**v)
         return v
-    
+
     @classmethod
-    def from_toml(cls, config_path: Path | str) -> "Settings":
+    def from_toml(cls, config_path: Path | str) -> Settings:
         """Load settings from config.toml file, then apply env var overrides."""
         path = Path(config_path)
         if not path.exists():
             raise FileNotFoundError(f"Config file not found: {path}")
-        
+
         with open(path, "rb") as f:
             toml_data = tomli.load(f)
-        
-        # Create instance with toml data, then env vars will be applied by pydantic-settings
-        settings = cls(**toml_data)
+
+        # Env vars (ROMMIE_*) override TOML values. pydantic-settings would
+        # normally rank init kwargs (the TOML dict) above env vars, so
+        # overlay the env values explicitly before validation.
+        merged = _deep_merge(toml_data, _env_overrides())
+        settings = _validate_without_env(merged)
         settings._config_path = path
         return settings
-    
+
     def to_toml(self, config_path: Path | str | None = None) -> str:
         """Export current settings to TOML format."""
         path = Path(config_path) if config_path else self._config_path
         if not path:
             raise ValueError("No config path specified")
-        
+
         # Convert to dict, excluding internal fields
         data = self.model_dump(exclude={"_config_path"})
         return tomli_w.dumps(data)
-    
+
     def save(self, config_path: Path | str | None = None) -> None:
         """Save current settings to config.toml."""
         path = Path(config_path) if config_path else self._config_path
         if not path:
             raise ValueError("No config path specified")
-        
+
         toml_str = self.to_toml(path)
         with open(path, "wb") as f:
             f.write(toml_str.encode())
@@ -213,31 +311,35 @@ class Settings(BaseSettings):
 @lru_cache
 def get_settings() -> Settings:
     """Get cached settings instance.
-    
+
     Priority:
     1. Config file (if ROMMIE_CONFIG_PATH env var set)
     2. Default config.toml in /config/
     3. Environment variables only
     """
     config_path_env = os.getenv("ROMMIE_CONFIG_PATH")
-    
+
     if config_path_env:
         config_path = Path(config_path_env)
         if config_path.exists():
             return Settings.from_toml(config_path)
-    
+
     # Check default locations
     default_paths = [
         Path("/config/config.toml"),
         Path("./config.toml"),
         Path("./config/config.toml"),
     ]
-    
+
     for path in default_paths:
         if path.exists():
             return Settings.from_toml(path)
-    
-    # No config file, use env vars only
+
+    # No config file, use env vars only (through the same overlay path so
+    # comma-separated list values etc. parse identically in both modes)
+    overrides = _env_overrides()
+    if overrides:
+        return _validate_without_env(overrides)
     return Settings()
 
 

@@ -1,13 +1,15 @@
 """Download Source API schemas."""
 
 from typing import Any
+
 from pydantic import BaseModel, ConfigDict, Field
 
 
 class SourceCreate(BaseModel):
     """Create download source."""
+
     model_config = ConfigDict(from_attributes=True)
-    
+
     id: str = Field(..., min_length=1, max_length=64)
     name: str = Field(..., min_length=1, max_length=100)
     type: str = Field(..., pattern="^(http|torrent)$")
@@ -18,8 +20,9 @@ class SourceCreate(BaseModel):
 
 class SourceUpdate(BaseModel):
     """Update download source."""
+
     model_config = ConfigDict(from_attributes=True)
-    
+
     name: str | None = Field(None, min_length=1, max_length=100)
     enabled: bool | None = None
     priority: int | None = Field(None, ge=1)
@@ -28,8 +31,9 @@ class SourceUpdate(BaseModel):
 
 class SourceResponse(BaseModel):
     """Download source response."""
+
     model_config = ConfigDict(from_attributes=True)
-    
+
     id: str
     name: str
     type: str
@@ -44,8 +48,9 @@ class SourceResponse(BaseModel):
 
 class SourceTestResponse(BaseModel):
     """Source connectivity test response."""
+
     model_config = ConfigDict(from_attributes=True)
-    
+
     success: bool
     message: str
     latency_ms: int | None = None

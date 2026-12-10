@@ -1,6 +1,5 @@
 """Notification manager for sending notifications via Apprise."""
 
-from typing import Any
 from uuid import UUID
 
 from rommie.config import get_settings
@@ -12,10 +11,10 @@ from rommie.tasks.notifications import (
 
 class NotificationManager:
     """High-level notification manager."""
-    
-    def __init__(self):
+
+    def __init__(self) -> None:
         self.settings = get_settings()
-    
+
     async def notify_request_created(self, request_id: UUID, user_id: UUID) -> None:
         """Notify admins of new request."""
         send_notification_task.delay(
@@ -23,7 +22,7 @@ class NotificationManager:
             user_id=str(user_id),
             metadata={"request_id": str(request_id)},
         )
-    
+
     async def notify_request_approved(self, request_id: UUID, user_id: UUID) -> None:
         """Notify user that request was approved."""
         send_request_notification.delay(
@@ -31,7 +30,7 @@ class NotificationManager:
             request_id=str(request_id),
             user_id=str(user_id),
         )
-    
+
     async def notify_request_denied(self, request_id: UUID, user_id: UUID) -> None:
         """Notify user that request was denied."""
         send_request_notification.delay(
@@ -39,7 +38,7 @@ class NotificationManager:
             request_id=str(request_id),
             user_id=str(user_id),
         )
-    
+
     async def notify_download_started(self, request_id: UUID, user_id: UUID) -> None:
         """Notify user that download started."""
         send_request_notification.delay(
@@ -47,7 +46,7 @@ class NotificationManager:
             request_id=str(request_id),
             user_id=str(user_id),
         )
-    
+
     async def notify_download_completed(self, request_id: UUID, user_id: UUID) -> None:
         """Notify user that download completed."""
         send_request_notification.delay(
@@ -55,7 +54,7 @@ class NotificationManager:
             request_id=str(request_id),
             user_id=str(user_id),
         )
-    
+
     async def notify_download_failed(self, request_id: UUID, user_id: UUID) -> None:
         """Notify user that download failed."""
         send_request_notification.delay(
@@ -63,7 +62,7 @@ class NotificationManager:
             request_id=str(request_id),
             user_id=str(user_id),
         )
-    
+
     async def notify_romm_sync_completed(
         self,
         games_added: int,
@@ -76,7 +75,7 @@ class NotificationManager:
             body=f"Added: {games_added}, Updated: {games_updated}",
             notify_type="success",
         )
-    
+
     async def notify_romm_sync_failed(self, error: str) -> None:
         """Notify admins of RomM sync failure."""
         send_notification_task.delay(
@@ -85,7 +84,7 @@ class NotificationManager:
             body=f"Error: {error}",
             notify_type="failure",
         )
-    
+
     async def notify_source_degraded(self, source_id: str, error: str) -> None:
         """Notify admins of source degradation."""
         send_notification_task.delay(

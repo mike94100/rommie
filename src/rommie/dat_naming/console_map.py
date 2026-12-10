@@ -20,7 +20,6 @@ CONSOLE_DAT_MAP: dict[str, str] = {
     "nintendo switch": "no-intro",
     "virtual boy": "no-intro",
     "pokémon mini": "no-intro",
-    
     # Sega
     "master system": "no-intro",
     "game gear": "no-intro",
@@ -32,7 +31,6 @@ CONSOLE_DAT_MAP: dict[str, str] = {
     "saturn": "redump",
     "dreamcast": "redump",
     "sg-1000": "no-intro",
-    
     # Sony
     "playstation": "redump",
     "ps1": "redump",
@@ -44,12 +42,10 @@ CONSOLE_DAT_MAP: dict[str, str] = {
     "psp": "redump",
     "playstation vita": "redump",
     "psvita": "redump",
-    
     # Microsoft
     "xbox": "redump",
     "xbox 360": "redump",
     "xbox one": "redump",
-    
     # Atari
     "atari 2600": "no-intro",
     "atari 5200": "no-intro",
@@ -57,53 +53,43 @@ CONSOLE_DAT_MAP: dict[str, str] = {
     "atari lynx": "no-intro",
     "atari jaguar": "no-intro",
     "jaguar cd": "redump",
-    
     # NEC
     "pc engine": "no-intro",
     "turbo grafx-16": "no-intro",
     "pc-fx": "redump",
     "supergrafx": "no-intro",
-    
     # SNK
     "neo geo": "no-intro",
     "neo geo cd": "redump",
     "neo geo pocket": "no-intro",
     "neo geo pocket color": "no-intro",
-    
     # Bandai
     "wonderswan": "no-intro",
     "wonderswan color": "no-intro",
-    
     # Commodore
     "c64": "tosec",
     "commodore 64": "tosec",
     "amiga": "tosec",
     "amiga cd32": "redump",
-    
     # Sinclair
     "zx spectrum": "tosec",
     "zx spectrum +3": "tosec",
-    
     # Amstrad
     "amstrad cpc": "tosec",
-    
     # MSX
     "msx": "no-intro",
     "msx2": "no-intro",
     "msx2+": "no-intro",
     "msx turbo r": "no-intro",
-    
     # Other
     "3do": "redump",
     "cd-i": "redump",
     "gizmondo": "redump",
     "n-gage": "redump",
     "pocketstation": "no-intro",
-    
     # Arcade (MAME)
     "arcade": "no-intro",
     "mame": "no-intro",
-    
     # Computers (TOSEC)
     "dos": "tosec",
     "windows": "tosec",
@@ -114,11 +100,11 @@ CONSOLE_DAT_MAP: dict[str, str] = {
 
 def get_dat_source_for_console(console: str, default: str = "no-intro") -> str:
     """Get the default DAT source for a console.
-    
+
     Args:
         console: Console name (case-insensitive)
         default: Default source if console not found
-    
+
     Returns:
         DAT source name ('no-intro', 'redump', 'tosec')
     """

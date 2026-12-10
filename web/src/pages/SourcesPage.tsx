@@ -1,6 +1,5 @@
-import { Plus, ToggleLeft, ToggleRight, Wifi, WifiOff, Loader2, RotateCcw, Settings } from 'lucide-react'
+import { Plus, Wifi, WifiOff, RotateCcw, Settings } from 'lucide-react'
 import { cn } from '../lib/utils'
-import { LoadingSpinner } from '../components/ui/LoadingSpinner'
 
 export function SourcesPage() {
   return (

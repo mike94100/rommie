@@ -1,6 +1,5 @@
 import { Routes, Route, Navigate } from 'react-router-dom'
 import { useAuth } from './hooks/useAuth'
-import { Layout } from './components/Layout'
 import { LandingPage } from './pages/LandingPage'
 import { SearchPage } from './pages/SearchPage'
 import { GameDetailPage } from './pages/GameDetailPage'
@@ -11,7 +10,6 @@ import { DownloadsPage } from './pages/DownloadsPage'
 import { SourcesPage } from './pages/SourcesPage'
 import { SettingsPage } from './pages/SettingsPage'
 import { LoginPage } from './pages/LoginPage'
-import { CallbackPage } from './pages/CallbackPage'
 import { LoadingSpinner } from './components/ui/LoadingSpinner'
 
 function PrivateRoute({ children, adminOnly = false }: { children: React.ReactNode; adminOnly?: boolean }) {
@@ -65,7 +63,9 @@ function App() {
         <PrivateRoute adminOnly><SettingsPage /></PrivateRoute>
       } />
       <Route path="/auth/login" element={<LoginPage />} />
-      <Route path="/auth/callback" element={<CallbackPage />} />
+      {/* No SPA /auth/callback route: the OIDC redirect_uri points at the
+          backend GET /auth/callback, which completes login server-side and
+          redirects back to "/". A frontend route here would shadow it. */}
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   )

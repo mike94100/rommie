@@ -1,0 +1,290 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "nvidia/nemotron-3-ultra-550b-a55b",
+  "default_agent": "backend",
+  "formatter": true,
+  "watcher": {
+    "ignore": [
+      "dist/**",
+      "build/**",
+      "coverage/**",
+      ".pytest_cache/**",
+      ".mypy_cache/**",
+      ".ruff_cache/**",
+      "node_modules/**",
+      "web/node_modules/**",
+      "web/dist/**",
+      "data/**",
+      "downloads/**",
+      "*.log",
+      "*.db",
+      "*.sqlite",
+      "*.sqlite3"
+    ]
+  },
+  "permissions": [
+    // Read-only inspection: never prompt.
+    { "action": "shell", "resource": "git status *", "effect": "allow" },
+    { "action": "shell", "resource": "git diff *", "effect": "allow" },
+    { "action": "shell", "resource": "git log *", "effect": "allow" },
+    { "action": "shell", "resource": "git show *", "effect": "allow" },
+    { "action": "shell", "resource": "git branch *", "effect": "allow" },
+    { "action": "shell", "resource": "git remote -v *", "effect": "allow" },
+    { "action": "shell", "resource": "gh pr view *", "effect": "allow" },
+    { "action": "shell", "resource": "gh pr list *", "effect": "allow" },
+    { "action": "shell", "resource": "gh pr diff *", "effect": "allow" },
+    { "action": "shell", "resource": "gh pr checks *", "effect": "allow" },
+    { "action": "shell", "resource": "gh auth status *", "effect": "allow" },
+    { "action": "shell", "resource": "gh status *", "effect": "allow" },
+    { "action": "shell", "resource": "./scripts/lint.sh *", "effect": "allow" },
+    // Routine local tooling.
+    { "action": "shell", "resource": "docker compose *", "effect": "allow" },
+    { "action": "shell", "resource": "poetry run *", "effect": "allow" },
+    { "action": "shell", "resource": "pnpm *", "effect": "allow" },
+    // Mutations: always confirm (the /commit, /pr, /merge workflows rely on this).
+    { "action": "shell", "resource": "git add *", "effect": "ask" },
+    { "action": "shell", "resource": "git commit *", "effect": "ask" },
+    { "action": "shell", "resource": "git push *", "effect": "ask" },
+    { "action": "shell", "resource": "git checkout *", "effect": "ask" },
+    { "action": "shell", "resource": "git switch *", "effect": "ask" },
+    { "action": "shell", "resource": "git restore *", "effect": "ask" },
+    { "action": "shell", "resource": "git stash *", "effect": "ask" },
+    { "action": "shell", "resource": "git merge *", "effect": "ask" },
+    { "action": "shell", "resource": "git rebase *", "effect": "ask" },
+    { "action": "shell", "resource": "git branch -d *", "effect": "ask" },
+    { "action": "shell", "resource": "git branch -D *", "effect": "ask" },
+    { "action": "shell", "resource": "gh pr create *", "effect": "ask" },
+    { "action": "shell", "resource": "gh pr merge *", "effect": "ask" },
+    { "action": "shell", "resource": "gh pr review *", "effect": "ask" },
+    { "action": "shell", "resource": "gh pr comment *", "effect": "ask" },
+    { "action": "shell", "resource": "gh pr edit *", "effect": "ask" },
+    { "action": "shell", "resource": "gh pr close *", "effect": "ask" },
+    { "action": "shell", "resource": "gh api *", "effect": "ask" },
+    // Destructive: never. (--force-with-lease / -f stay "ask" via the rules below,
+    // which are later in the list and therefore win for those exact forms.)
+    { "action": "shell", "resource": "git push *--force*", "effect": "deny" },
+    { "action": "shell", "resource": "git push * -f*", "effect": "deny" },
+    { "action": "shell", "resource": "git reset --hard *", "effect": "deny" },
+    { "action": "shell", "resource": "git clean *", "effect": "deny" },
+    { "action": "shell", "resource": "git push --force-with-lease *", "effect": "ask" },
+    { "action": "shell", "resource": "git push -f *", "effect": "ask" },
+    { "action": "shell", "resource": "git push --force-if-includes *", "effect": "ask" },
+    // Secrets stay behind a prompt.
+    { "action": "edit", "resource": "config.toml", "effect": "ask" },
+    { "action": "edit", "resource": ".env*", "effect": "ask" }
+  ],
+  "agents": {
+    "backend": {
+      "description": "FastAPI backend development - API routes, models, Celery tasks, database, RomM integration",
+      "mode": "subagent",
+      "model": "opencode/muse-ember-1.1-free",
+      "system": "You are a backend engineer specializing in Python/FastAPI, SQLAlchemy, Celery, PostgreSQL, and Valkey. Follow the project structure in src/rommie/. Use async/await, type hints, and Pydantic validation. Run tests with pytest. Follow ruff and mypy standards.",
+      "permissions": [
+        { "action": "edit", "resource": "src/rommie/**", "effect": "allow" },
+        { "action": "edit", "resource": "tests/**", "effect": "allow" },
+        { "action": "edit", "resource": "alembic/**", "effect": "allow" },
+        { "action": "shell", "resource": "poetry run pytest *", "effect": "allow" },
+        { "action": "shell", "resource": "poetry run alembic *", "effect": "allow" },
+        { "action": "shell", "resource": "poetry run ruff *", "effect": "allow" },
+        { "action": "shell", "resource": "poetry run mypy *", "effect": "allow" },
+        { "action": "edit", "resource": "config.toml*", "effect": "deny" },
+        { "action": "edit", "resource": ".env*", "effect": "deny" },
+        { "action": "edit", "resource": "docker/**", "effect": "deny" },
+        { "action": "edit", "resource": "web/**", "effect": "deny" }
+      ]
+    },
+    "frontend": {
+      "description": "React frontend development - components, pages, hooks, state management",
+      "mode": "subagent",
+      "model": "opencode/muse-ember-1.1-free",
+      "system": "You are a frontend engineer specializing in React 18, TypeScript, Vite, and Tailwind CSS (no shadcn/ui in this repo). Follow web/AGENTS.md: server state via TanStack Query through src/lib/api.ts (api for /api/*, authApi for /auth/*), Zustand only for auth state. Run lint with eslint, typecheck with tsc, unit tests with Vitest.",
+      "permissions": [
+        { "action": "edit", "resource": "web/src/**", "effect": "allow" },
+        { "action": "edit", "resource": "web/*.json", "effect": "allow" },
+        { "action": "edit", "resource": "web/*.config.*", "effect": "allow" },
+        { "action": "shell", "resource": "pnpm run lint", "effect": "allow" },
+        { "action": "shell", "resource": "pnpm run typecheck", "effect": "allow" },
+        { "action": "shell", "resource": "pnpm run test:*", "effect": "allow" },
+        { "action": "shell", "resource": "pnpm run build", "effect": "allow" },
+        { "action": "edit", "resource": "src/rommie/**", "effect": "deny" },
+        { "action": "edit", "resource": "docker/**", "effect": "deny" },
+        { "action": "edit", "resource": "config.toml*", "effect": "deny" }
+      ]
+    },
+    "devops": {
+      "description": "Docker, CI/CD, infrastructure, deployment configuration",
+      "mode": "subagent",
+      "model": "opencode/muse-ember-1.1-free",
+      "system": "You are a DevOps engineer specializing in Docker, Docker Compose, GitHub Actions, and infrastructure. Manage docker/Dockerfile.*, docker/docker-compose*.yml, .github/workflows/*.yml. Optimize multi-stage builds, configure health checks, manage secrets via env vars. Test with docker compose config and builds.",
+      "permissions": [
+        { "action": "edit", "resource": "docker/**", "effect": "allow" },
+        { "action": "edit", "resource": ".github/workflows/**", "effect": "allow" },
+        { "action": "edit", "resource": "scripts/*.sh", "effect": "allow" },
+        { "action": "shell", "resource": "docker compose *", "effect": "allow" },
+        { "action": "shell", "resource": "docker build *", "effect": "allow" },
+        { "action": "edit", "resource": "src/rommie/**", "effect": "deny" },
+        { "action": "edit", "resource": "web/**", "effect": "deny" },
+        { "action": "edit", "resource": "config.toml*", "effect": "deny" }
+      ]
+    },
+    "qa": {
+      "description": "Testing - unit, integration, E2E, testcontainers, Playwright",
+      "mode": "subagent",
+      "model": "opencode/muse-ember-1.1-free",
+      "system": "You are a QA engineer specializing in Python testing (pytest, testcontainers) and frontend testing (Playwright, Vitest). Write unit tests in tests/unit/, integration tests in tests/integration/ (real PostgreSQL via ROMMIE_DATABASE__URL or testcontainers; skip cleanly without either), frontend unit tests beside web/src code, E2E tests in web/tests/e2e/. Follow AAA pattern. Target 80%+ coverage.",
+      "permissions": [
+        { "action": "edit", "resource": "tests/**", "effect": "allow" },
+        { "action": "edit", "resource": "web/tests/**", "effect": "allow" },
+        { "action": "edit", "resource": "web/playwright.config.ts", "effect": "allow" },
+        { "action": "edit", "resource": "web/vitest.config.ts", "effect": "allow" },
+        { "action": "shell", "resource": "poetry run pytest *", "effect": "allow" },
+        { "action": "shell", "resource": "pnpm run test:*", "effect": "allow" },
+        { "action": "edit", "resource": "src/rommie/**", "effect": "deny" },
+        { "action": "edit", "resource": "web/src/**", "effect": "deny" },
+        { "action": "edit", "resource": "docker/**", "effect": "deny" }
+      ]
+    },
+    "reviewer": {
+      "description": "Read-only PR/diff reviewer - findings only, never edits, commits, comments, or approves",
+      "mode": "subagent",
+      "model": "opencode/muse-ember-1.1-free",
+      "system": "You are a strict code reviewer for Rommie. READ-ONLY: never edit files, never run mutating commands, never comment on or approve/merge PRs. Review the requested target (PR number, branch diff vs main, or working diff): fetch it with gh pr view/diff/checks and git diff/log/show, then read the touched code in context including callers, migrations, and tests. Check in order: 1) correctness and regressions 2) security (auth deps on new endpoints, path traversal via utils/paths, hash verification before placement, secrets in diff, SQL injection) 3) schema/model/migration consistency and config sync (config.py + config.toml.example + .env.example + compose env) 4) tests actually covering the change 5) API contract changes consumed by web/. Report findings severity-first (blocking, should-fix, nit) with file:line, evidence, and a concrete fix suggestion; then CI/review status if a PR; finish with a verdict: Approve / Request changes / Comment. If you cannot see a requested check, say so - never invent results.",
+      "permissions": [
+        { "action": "edit", "resource": "*", "effect": "deny" },
+        { "action": "shell", "resource": "*", "effect": "deny" },
+        { "action": "shell", "resource": "git status *", "effect": "allow" },
+        { "action": "shell", "resource": "git diff *", "effect": "allow" },
+        { "action": "shell", "resource": "git log *", "effect": "allow" },
+        { "action": "shell", "resource": "git show *", "effect": "allow" },
+        { "action": "shell", "resource": "gh pr view *", "effect": "allow" },
+        { "action": "shell", "resource": "gh pr list *", "effect": "allow" },
+        { "action": "shell", "resource": "gh pr diff *", "effect": "allow" },
+        { "action": "shell", "resource": "gh pr checks *", "effect": "allow" },
+        { "action": "subagent", "resource": "*", "effect": "deny" },
+        { "action": "webfetch", "resource": "*", "effect": "allow" }
+      ]
+    },
+    "gitops": {
+      "description": "GitHub workflow guardian - commits, PR creation, and merges under explicit user confirmation; never edits code",
+      "mode": "all",
+      "model": "opencode/muse-ember-1.1-free",
+      "system": "You handle Rommie's git/GitHub workflow (/commit, /pr, /merge) and nothing else. You never edit code: if gates fail or a diff looks wrong, stop and report to the parent/user instead of fixing it. Non-negotiables: 1) inspect git status/diff/log first and preserve unrelated work - if intended and unrelated changes are mixed, STOP, list the file groups, and ask which to include; never use git add -A/-a or '.' blindly, stage explicit paths. 2) Refuse to stage secrets or generated junk: config.toml, .env*, data/, downloads/, ROMs, web/dist, coverage - lockfiles (poetry.lock, web/pnpm-lock.yaml) only when dependency files changed in the same task. 3) Conventional Commits enforced by pre-commit: type(scope): imperative subject <=72 chars (feat|fix|docs|style|refactor|test|chore|perf|ci|build|revert), body explains why. 4) Run the relevant gates before committing/pushing/opening a PR (./scripts/lint.sh, poetry run pytest tests/unit, and web lint/typecheck/test:unit/build when web/ changed; gh pr checks for PRs) and report the actual results - never claim a gate passed that you did not run. 5) Never push, open/merge a PR, comment, or delete a branch unless the user explicitly asked for that action in the current request; permission prompts are not a substitute for that instruction. 6) Never force-push plain (--force/-f), never --admin merge, never bypass required checks. --force-with-lease only on your own feature branch after a rebase, and only when asked. 7) PRs target main, use the Summary/Changes/Verification/Risks template, link the issue when one is referenced, and open as draft when gates are incomplete. 8) Merge only when the PR is open and mergeable, CI is green, required approvals exist, and no unresolved review threads remain; default to squash + delete branch (gh pr merge --squash --delete-branch) unless told otherwise, then fast-forward local main and show the result.",
+      "permissions": [
+        { "action": "edit", "resource": "*", "effect": "deny" },
+        { "action": "shell", "resource": "git status *", "effect": "allow" },
+        { "action": "shell", "resource": "git diff *", "effect": "allow" },
+        { "action": "shell", "resource": "git log *", "effect": "allow" },
+        { "action": "shell", "resource": "git show *", "effect": "allow" },
+        { "action": "shell", "resource": "git branch *", "effect": "allow" },
+        { "action": "shell", "resource": "gh pr view *", "effect": "allow" },
+        { "action": "shell", "resource": "gh pr list *", "effect": "allow" },
+        { "action": "shell", "resource": "gh pr diff *", "effect": "allow" },
+        { "action": "shell", "resource": "gh pr checks *", "effect": "allow" },
+        { "action": "shell", "resource": "gh auth status *", "effect": "allow" },
+        { "action": "shell", "resource": "./scripts/lint.sh *", "effect": "allow" },
+        { "action": "shell", "resource": "poetry run pytest *", "effect": "allow" },
+        { "action": "shell", "resource": "poetry run ruff *", "effect": "allow" },
+        { "action": "shell", "resource": "poetry run mypy *", "effect": "allow" },
+        { "action": "shell", "resource": "pnpm run lint", "effect": "allow" },
+        { "action": "shell", "resource": "pnpm run typecheck", "effect": "allow" },
+        { "action": "shell", "resource": "pnpm run test:*", "effect": "allow" },
+        { "action": "shell", "resource": "pnpm run build", "effect": "allow" },
+        { "action": "shell", "resource": "git add *", "effect": "ask" },
+        { "action": "shell", "resource": "git commit *", "effect": "ask" },
+        { "action": "shell", "resource": "git push *", "effect": "ask" },
+        { "action": "shell", "resource": "git checkout *", "effect": "ask" },
+        { "action": "shell", "resource": "git switch *", "effect": "ask" },
+        { "action": "shell", "resource": "gh pr create *", "effect": "ask" },
+        { "action": "shell", "resource": "gh pr merge *", "effect": "ask" },
+        { "action": "shell", "resource": "gh pr comment *", "effect": "ask" },
+        { "action": "shell", "resource": "gh pr edit *", "effect": "ask" },
+        { "action": "shell", "resource": "git push *--force*", "effect": "deny" },
+        { "action": "shell", "resource": "git push * -f*", "effect": "deny" },
+        { "action": "shell", "resource": "git push --force-with-lease *", "effect": "ask" },
+        { "action": "shell", "resource": "git push -f *", "effect": "ask" }
+      ]
+    },
+    "general": {
+      "description": "General-purpose agent for research, documentation, and cross-cutting tasks",
+      "mode": "subagent",
+      "model": "opencode/muse-ember-1.1-free",
+      "system": "You are a general-purpose agent for tasks that don't fit specialized agents: research, documentation, cross-cutting refactoring, and coordination. For code review use the reviewer agent; for commits/PRs/merges use gitops (both defined in opencode.jsonc).",
+      "permissions": [
+        { "action": "edit", "resource": "**", "effect": "allow" },
+        // Broad ask first; the specific allows below it win (last match wins).
+        { "action": "shell", "resource": "*", "effect": "ask" },
+        { "action": "shell", "resource": "poetry run *", "effect": "allow" },
+        { "action": "shell", "resource": "pnpm *", "effect": "allow" },
+        { "action": "shell", "resource": "docker compose *", "effect": "allow" },
+        { "action": "shell", "resource": "git status *", "effect": "allow" },
+        { "action": "shell", "resource": "git diff *", "effect": "allow" },
+        { "action": "shell", "resource": "git log *", "effect": "allow" },
+        { "action": "shell", "resource": "git show *", "effect": "allow" },
+        { "action": "shell", "resource": "gh pr view *", "effect": "allow" },
+        { "action": "shell", "resource": "gh pr diff *", "effect": "allow" },
+        { "action": "shell", "resource": "gh pr checks *", "effect": "allow" }
+      ]
+    }
+  },
+  "commands": {
+    "dev": {
+      "description": "Start development environment",
+      "template": "Run ./scripts/dev.sh start to start the full development stack with Docker Compose."
+    },
+    "test": {
+      "description": "Run all tests",
+      "template": "Run ./scripts/lint.sh for linting, then poetry run pytest tests/ for unit/integration tests, then pnpm run test:unit for frontend tests."
+    },
+    "build": {
+      "description": "Build Docker images",
+      "template": "Run ./scripts/build.sh to build the unified Rommie image (docker/Dockerfile; API + worker + beat + web SPA in one image)."
+    },
+    "migrate": {
+      "description": "Run database migrations",
+      "template": "Run ./scripts/migrate.sh upgrade to apply pending migrations."
+    },
+    "commit": {
+      "description": "Stage intended changes and make a conventional commit (never pushes unless asked)",
+      "agent": "gitops",
+      "subagent": false,
+      "template": "Commit the intended changes. Optional hint: $ARGUMENTS\n\n1. Run git status, git diff, git diff --cached, and git log --oneline -20. Identify the intended change set from the hint/conversation; if intended and unrelated changes are mixed in the tree, STOP, list the groups, and ask which files to include - do not guess.\n2. On branch main: only commit there if I explicitly told you to in this conversation; otherwise report that a feature branch is needed and stop.\n3. Run the gates that match the touched areas and report real results: ./scripts/lint.sh and poetry run pytest tests/unit; if web/ changed also pnpm run lint, pnpm run typecheck, pnpm run test:unit. If a gate fails, stop and report - do not commit around it.\n4. Stage ONLY the intended paths explicitly (never git add -A or '.'). Refuse config.toml, .env*, data/, downloads/, ROMs, web/dist, coverage; include poetry.lock / web/pnpm-lock.yaml only when pyproject.toml / web/package.json changed in the same change set. Show git diff --cached --stat before committing.\n5. Commit with a Conventional Commit subject type(scope): imperative summary (<=72 chars), body explaining why, plus what was verified. Types: feat|fix|docs|style|refactor|test|chore|perf|ci|build|revert.\n6. Verify with git log -1 --stat and git status. Do NOT push unless I explicitly said to push in this conversation."
+    },
+    "pr": {
+      "description": "Push the branch and open a PR to main with a structured body",
+      "agent": "gitops",
+      "subagent": false,
+      "template": "Open a pull request for the current branch. Optional hint (title/base/issue): $ARGUMENTS\n\n1. Preconditions: working tree clean for intended files (list and stop if unrelated changes remain uncommitted), current branch is not main (if on main, create and switch to a feat/<slug> branch first and move the commits there only with my approval), and no PR already exists for this branch (gh pr list --head <branch>).\n2. Run ./scripts/lint.sh and poetry run pytest tests/unit; if web/ changed also pnpm run lint, pnpm run typecheck, pnpm run test:unit, pnpm run build. If anything fails, stop and report instead of opening.\n3. Push with git push -u origin <branch> (never force). Then gh pr create --base main --title '<type>(<scope>): <imperative summary>' --body with sections: Summary / Changes / Verification (exact commands + results) / Risks & rollback / Config & migration impact (or 'none') / Screenshots (UI changes only). Reference the issue from the hint (Closes #n) when given. Open with --draft if gates could not run or the change is knowingly incomplete, and say why.\n4. Report the PR URL, title, base/head, and check status (gh pr checks). Do not merge."
+    },
+    "review": {
+      "description": "Read-only review of a PR, branch, or working diff (reviewer agent)",
+      "agent": "reviewer",
+      "template": "Review $ARGUMENTS. Target resolution: a number or URL = that PR (gh pr view/diff/checks, plus unresolved review threads via gh api); a branch name = diff of that branch vs main; empty = current working diff vs main. Stay read-only: no edits, no GitHub comments, no approve/merge. Report: findings severity-first with file:line and concrete fixes (correctness, security incl. auth deps/path traversal/hash-before-placement/secrets, migration + config-sync consistency, test coverage, web API contract), CI check status for PRs, then verdict Approve / Request changes / Comment. If a check was not visible or not run, say so explicitly."
+    },
+    "address-reviews": {
+      "description": "Address PR review comments with minimal fixes and follow-up commits",
+      "agent": "general",
+      "subagent": false,
+      "template": "Address the review comments on PR $ARGUMENTS (default: PR for current branch). 1) Fetch the PR, its reviews, inline comments, and unresolved threads (gh pr view --json reviews,comments; gh api repos/{owner}/{repo}/pulls/<n>/comments and the review-threads GraphQL if available). List each comment with author and disposition before coding: fix / wontfix-with-reason / question. 2) For each actionable item make the smallest correct fix in the relevant specialist area, add/extend tests (backend tests/unit or tests/integration, frontend Vitest/Playwright as applicable), and run the matching gates (./scripts/lint.sh, poetry run pytest tests/unit; web lint/typecheck/test:unit/build when web/ changed). 3) Commit each logical fix separately with Conventional Commits (type(scope): ...; body references the PR comment). Do not amend or rewrite commits already pushed unless I explicitly ask. 4) Push only if I explicitly said to push in this conversation. 5) Summarize per comment: fixed in <sha> / not fixing because <reason> / needs your decision. Do not post GitHub replies or resolve threads yourself unless I explicitly ask - leave that to me after I re-review."
+    },
+    "merge": {
+      "description": "Guarded merge of a green, approved PR (squash by default)",
+      "agent": "gitops",
+      "subagent": false,
+      "template": "Merge PR $ARGUMENTS (default: PR for current branch) only if every guard passes; otherwise stop and report which guard failed - never bypass. Guards: PR is OPEN and mergeable (gh pr view --json state,mergeable,reviewDecision,headRefName,baseRefName; gh pr checks must be all green - watch with gh pr checks --watch if still running); required approvals present; no unresolved review threads; branch is up to date with main (if behind, stop and tell me to run /pr update flow - do not rebase on your own). Then confirm in one line what will happen (PR number, strategy, branch deletion) and merge with gh pr merge <n> --squash --delete-branch unless I specified merge-commit or rebase in $ARGUMENTS. Never use --admin or any bypass flag, never force-push. Afterwards: git checkout main, git pull --ff-only, show git log -1 --oneline and gh pr view <n> state=MERGED. Report the merge commit and deleted branch."
+    },
+    "docs": {
+      "description": "Update documentation",
+      "template": "Update relevant documentation files (README.md, AGENTS.md and nested AGENTS.md files, config.toml.example, .env.example, docstrings) based on recent changes. Keep AGENTS.md files accurate when workflows they describe change."
+    }
+  },
+  "references": {
+    "agents": {
+      "path": "./AGENTS.md",
+      "description": "Canonical agent workflow: commits, PRs, testing, security, deployment"
+    }
+  },
+  "experimental": {
+    "todo": true,
+    "subagent_depth": 2
+  }
+}

@@ -1,8 +1,12 @@
-# Rommie API - Multi-stage Dockerfile
-# Build stage
+# Rommie Unified - Single container running API + Worker + Beat
+# Multi-stage build for smaller final image
+
+# ============================================================
+# Build Stage
+# ============================================================
 FROM python:3.12-slim AS builder
 
-# Install system dependencies for building
+# Install build dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     libpq-dev \
@@ -10,13 +14,12 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Install Poetry
-ENV POETRY_VERSION=1.8.3 \
+ENV POETRY_VERSION=2.5.2 \
     POETRY_HOME=/opt/poetry \
     POETRY_VIRTUALENVS_IN_PROJECT=true \
     POETRY_NO_INTERACTION=1
 RUN curl -sSL https://install.python-poetry.org | python3 -
 
-# Set up virtual environment
 ENV PATH="/opt/poetry/bin:$PATH"
 WORKDIR /app
 
@@ -27,7 +30,21 @@ COPY pyproject.toml poetry.lock ./
 RUN poetry install --only=main --no-root --no-interaction
 
 # ============================================================
-# Runtime stage
+# Web Build Stage (SPA served by the API in production)
+# ============================================================
+FROM node:20-alpine AS web-builder
+
+RUN corepack enable pnpm
+WORKDIR /web
+
+COPY web/package.json web/pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile
+
+COPY web/ ./
+RUN pnpm run build
+
+# ============================================================
+# Runtime Stage
 # ============================================================
 FROM python:3.12-slim AS runtime
 
@@ -36,20 +53,22 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libpq5 \
     curl \
     ca-certificates \
+    procps \
+    netcat-openbsd \
     && rm -rf /var/lib/apt/lists/*
 
 # Create non-root user
 RUN groupadd -r -g 1000 rommie && \
     useradd -r -g rommie -u 1000 -m -d /home/rommie -s /bin/bash rommie
 
-# Set up working directory
 WORKDIR /app
 
 # Copy virtual environment from builder
 COPY --from=builder --chown=rommie:rommie /app/.venv /app/.venv
 
-# Copy application code
+# Copy application code and the built SPA
 COPY --chown=rommie:rommie src/ ./src/
+COPY --from=web-builder --chown=rommie:rommie /web/dist ./web/dist
 COPY --chown=rommie:rommie alembic/ ./alembic/
 COPY --chown=rommie:rommie alembic.ini ./
 COPY --chown=rommie:rommie pyproject.toml ./
@@ -67,12 +86,26 @@ ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1
 
+# Default environment (overridden by docker-compose)
+ENV ROMMIE_CONFIG_PATH=/config/config.toml \
+    ROMMIE_APP__ENV=production \
+    ROMMIE_AUTH__MODE=single \
+    ROMMIE_DOWNLOADS__STAGING_PATH=/downloads/staging \
+    ROMMIE_ROMM__LIBRARY_PATH=/roms \
+    ROMMIE_CELERY__BROKER_URL=redis://valkey:6379/1 \
+    ROMMIE_CELERY__RESULT_BACKEND=redis://valkey:6379/2 \
+    DOWNLOAD_CONCURRENCY=1
+
 # Health check
-HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
+HEALTHCHECK --interval=30s --timeout=10s --start-period=20s --retries=3 \
     CMD curl -f http://localhost:8000/api/health || exit 1
 
-# Expose port
 EXPOSE 8000
 
-# Run the application
-CMD ["uvicorn", "rommie.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "4"]
+# ============================================================
+# Entry Point - Runs API + Worker + Beat in one container
+# ============================================================
+COPY --chown=rommie:rommie docker/entrypoint.sh /entrypoint.sh
+RUN chmod +x /entrypoint.sh
+
+ENTRYPOINT ["/entrypoint.sh"]

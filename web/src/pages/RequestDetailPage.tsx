@@ -1,7 +1,6 @@
 import { useParams, Link } from 'react-router-dom'
-import { Loader2, X, Check, Download, Clock, AlertCircle, CheckCircle, XCircle, ArrowLeft } from 'lucide-react'
-import { cn, formatDate } from '../lib/utils'
-import { LoadingSpinner } from '../components/ui/LoadingSpinner'
+import { Download, ArrowLeft, Clock, Check, X } from 'lucide-react'
+import { cn } from '../lib/utils'
 
 export function RequestDetailPage() {
   const { id } = useParams()

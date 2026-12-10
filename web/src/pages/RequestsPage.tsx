@@ -1,6 +1,4 @@
-import { ListTodo, Plus, Filter, Loader2 } from 'lucide-react'
-import { cn } from '../lib/utils'
-import { LoadingSpinner } from '../components/ui/LoadingSpinner'
+import { Plus, Search } from 'lucide-react'
 
 export function RequestsPage() {
   return (

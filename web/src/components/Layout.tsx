@@ -2,7 +2,6 @@ import { Outlet, NavLink, useLocation } from 'react-router-dom'
 import { useAuth } from '../hooks/useAuth'
 import { cn } from '../lib/utils'
 import {
-  LayoutDashboard,
   Search,
   Gamepad2,
   ListTodo,
@@ -10,8 +9,6 @@ import {
   Server,
   Settings,
   LogOut,
-  User,
-  ChevronRight,
 } from 'lucide-react'
 
 export function Layout() {

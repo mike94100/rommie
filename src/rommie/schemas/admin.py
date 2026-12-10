@@ -1,15 +1,17 @@
 """Admin API schemas."""
 
-from typing import Any
 from datetime import datetime
-from pydantic import BaseModel, ConfigDict
+from typing import Any
 from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict
 
 
 class UserListResponse(BaseModel):
     """User list response."""
+
     model_config = ConfigDict(from_attributes=True)
-    
+
     id: UUID
     email: str
     name: str | None
@@ -23,16 +25,18 @@ class UserListResponse(BaseModel):
 
 class UserUpdate(BaseModel):
     """Update user (admin)."""
+
     model_config = ConfigDict(from_attributes=True)
-    
+
     role: str | None = None  # admin | user
     is_active: bool | None = None
 
 
 class StatsResponse(BaseModel):
     """System statistics."""
+
     model_config = ConfigDict(from_attributes=True)
-    
+
     total_users: int
     active_users: int
     total_games: int

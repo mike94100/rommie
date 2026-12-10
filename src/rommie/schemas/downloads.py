@@ -1,15 +1,16 @@
 """Download Job API schemas."""
 
-from typing import Any
 from datetime import datetime
-from pydantic import BaseModel, ConfigDict
 from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict
 
 
 class DownloadJobResponse(BaseModel):
     """Download job response."""
+
     model_config = ConfigDict(from_attributes=True)
-    
+
     id: UUID
     request_id: UUID
     source: str
@@ -30,8 +31,9 @@ class DownloadJobResponse(BaseModel):
 
 class DownloadProgressResponse(BaseModel):
     """Download progress for SSE."""
+
     model_config = ConfigDict(from_attributes=True)
-    
+
     job_id: UUID
     progress: int
     status: str
