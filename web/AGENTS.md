@@ -12,7 +12,7 @@ pnpm run test:unit    # Vitest (node env, src/**/*.test.{ts,tsx})
 pnpm run test:e2e     # Playwright smoke (web/tests/e2e/), needs a running app
 ```
 
-- pnpm is canonical (CI, `Dockerfile.dev`, Node 20). `pnpm-lock.yaml` is committed and the version is pinned via `packageManager` in `package.json` (pnpm 10.x) — regenerate the lockfile with that major only, so `pnpm install --frozen-lockfile` keeps working in Docker/CI. Don't churn in a second lockfile.
+- pnpm is canonical (CI, `Dockerfile.dev`, Node 24). `pnpm-lock.yaml` is committed and the version is pinned via `packageManager` in `package.json` (pnpm 10.x) — regenerate the lockfile with that major only, so `pnpm install --frozen-lockfile` keeps working in Docker/CI. Don't churn in a second lockfile.
 - ESLint is the legacy `.eslintrc.json` (`eslint src --ext ts,tsx`); typecheck is `tsc --noEmit`. Both are CI gates.
 - Playwright browsers are not vendored: `pnpm exec playwright install chromium` once per machine/CI job. `playwright.config.ts` takes `PLAYWRIGHT_BASE_URL` (default Vite dev :5173; CI points it at the API on :8000, which serves the built SPA).
 

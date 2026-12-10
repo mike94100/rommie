@@ -30,7 +30,7 @@ Non-obvious decisions that shape most tasks:
 
 ## Build & test commands
 
-Canonical tooling is Poetry (Python 3.12) + pnpm (Node 20). Full flag lists live in `pyproject.toml` / `web/package.json` / `.github/workflows/ci.yml` — this section only adds what those don't tell you.
+Canonical tooling is Poetry (Python 3.12) + pnpm (Node 24). Full flag lists live in `pyproject.toml` / `web/package.json` / `.github/workflows/ci.yml` — this section only adds what those don't tell you.
 
 ```bash
 # Backend setup (once)
