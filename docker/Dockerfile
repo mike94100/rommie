@@ -32,7 +32,7 @@ RUN poetry install --only=main --no-root --no-interaction
 # ============================================================
 # Web Build Stage (SPA served by the API in production)
 # ============================================================
-FROM node:20-alpine AS web-builder
+FROM node:24-alpine AS web-builder
 
 RUN corepack enable pnpm
 WORKDIR /web
