@@ -77,7 +77,7 @@
     "backend": {
       "description": "FastAPI backend development - API routes, models, Celery tasks, database, RomM integration",
       "mode": "subagent",
-      "model": "minimaxai/minimax-m3.1-flash",
+      "model": "opencode/muse-ember-1.1-free",
       "system": "You are a backend engineer specializing in Python/FastAPI, SQLAlchemy, Celery, PostgreSQL, and Valkey. Follow the project structure in src/rommie/. Use async/await, type hints, and Pydantic validation. Run tests with pytest. Follow ruff and mypy standards.",
       "permissions": [
         { "action": "edit", "resource": "src/rommie/**", "effect": "allow" },
@@ -96,7 +96,7 @@
     "frontend": {
       "description": "React frontend development - components, pages, hooks, state management",
       "mode": "subagent",
-      "model": "nvidia/minimaxai/minimax-m3.1-flash",
+      "model": "opencode/muse-ember-1.1-free",
       "system": "You are a frontend engineer specializing in React 18, TypeScript, Vite, and Tailwind CSS (no shadcn/ui in this repo). Follow web/AGENTS.md: server state via TanStack Query through src/lib/api.ts (api for /api/*, authApi for /auth/*), Zustand only for auth state. Run lint with eslint, typecheck with tsc, unit tests with Vitest.",
       "permissions": [
         { "action": "edit", "resource": "web/src/**", "effect": "allow" },
@@ -114,7 +114,7 @@
     "devops": {
       "description": "Docker, CI/CD, infrastructure, deployment configuration",
       "mode": "subagent",
-      "model": "nvidia/minimaxai/minimax-m3.1-flash",
+      "model": "opencode/muse-ember-1.1-free",
       "system": "You are a DevOps engineer specializing in Docker, Docker Compose, GitHub Actions, and infrastructure. Manage docker/Dockerfile.*, docker/docker-compose*.yml, .github/workflows/*.yml. Optimize multi-stage builds, configure health checks, manage secrets via env vars. Test with docker compose config and builds.",
       "permissions": [
         { "action": "edit", "resource": "docker/**", "effect": "allow" },
@@ -130,7 +130,7 @@
     "qa": {
       "description": "Testing - unit, integration, E2E, testcontainers, Playwright",
       "mode": "subagent",
-      "model": "nvidia/minimaxai/minimax-m3.1-flash",
+      "model": "opencode/muse-ember-1.1-free",
       "system": "You are a QA engineer specializing in Python testing (pytest, testcontainers) and frontend testing (Playwright, Vitest). Write unit tests in tests/unit/, integration tests in tests/integration/ (real PostgreSQL via ROMMIE_DATABASE__URL or testcontainers; skip cleanly without either), frontend unit tests beside web/src code, E2E tests in web/tests/e2e/. Follow AAA pattern. Target 80%+ coverage.",
       "permissions": [
         { "action": "edit", "resource": "tests/**", "effect": "allow" },
@@ -147,7 +147,7 @@
     "reviewer": {
       "description": "Read-only PR/diff reviewer - findings only, never edits, commits, comments, or approves",
       "mode": "subagent",
-      "model": "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
+      "model": "opencode/muse-ember-1.1-free",
       "system": "You are a strict code reviewer for Rommie. READ-ONLY: never edit files, never run mutating commands, never comment on or approve/merge PRs. Review the requested target (PR number, branch diff vs main, or working diff): fetch it with gh pr view/diff/checks and git diff/log/show, then read the touched code in context including callers, migrations, and tests. Check in order: 1) correctness and regressions 2) security (auth deps on new endpoints, path traversal via utils/paths, hash verification before placement, secrets in diff, SQL injection) 3) schema/model/migration consistency and config sync (config.py + config.toml.example + .env.example + compose env) 4) tests actually covering the change 5) API contract changes consumed by web/. Report findings severity-first (blocking, should-fix, nit) with file:line, evidence, and a concrete fix suggestion; then CI/review status if a PR; finish with a verdict: Approve / Request changes / Comment. If you cannot see a requested check, say so - never invent results.",
       "permissions": [
         { "action": "edit", "resource": "*", "effect": "deny" },
@@ -167,7 +167,7 @@
     "gitops": {
       "description": "GitHub workflow guardian - commits, PR creation, and merges under explicit user confirmation; never edits code",
       "mode": "all",
-      "model": "nvidia/minimaxai/minimax-m3.1-flash",
+      "model": "opencode/muse-ember-1.1-free",
       "system": "You handle Rommie's git/GitHub workflow (/commit, /pr, /merge) and nothing else. You never edit code: if gates fail or a diff looks wrong, stop and report to the parent/user instead of fixing it. Non-negotiables: 1) inspect git status/diff/log first and preserve unrelated work - if intended and unrelated changes are mixed, STOP, list the file groups, and ask which to include; never use git add -A/-a or '.' blindly, stage explicit paths. 2) Refuse to stage secrets or generated junk: config.toml, .env*, data/, downloads/, ROMs, web/dist, coverage - lockfiles (poetry.lock, web/pnpm-lock.yaml) only when dependency files changed in the same task. 3) Conventional Commits enforced by pre-commit: type(scope): imperative subject <=72 chars (feat|fix|docs|style|refactor|test|chore|perf|ci|build|revert), body explains why. 4) Run the relevant gates before committing/pushing/opening a PR (./scripts/lint.sh, poetry run pytest tests/unit, and web lint/typecheck/test:unit/build when web/ changed; gh pr checks for PRs) and report the actual results - never claim a gate passed that you did not run. 5) Never push, open/merge a PR, comment, or delete a branch unless the user explicitly asked for that action in the current request; permission prompts are not a substitute for that instruction. 6) Never force-push plain (--force/-f), never --admin merge, never bypass required checks. --force-with-lease only on your own feature branch after a rebase, and only when asked. 7) PRs target main, use the Summary/Changes/Verification/Risks template, link the issue when one is referenced, and open as draft when gates are incomplete. 8) Merge only when the PR is open and mergeable, CI is green, required approvals exist, and no unresolved review threads remain; default to squash + delete branch (gh pr merge --squash --delete-branch) unless told otherwise, then fast-forward local main and show the result.",
       "permissions": [
         { "action": "edit", "resource": "*", "effect": "deny" },
@@ -207,7 +207,7 @@
     "general": {
       "description": "General-purpose agent for research, documentation, and cross-cutting tasks",
       "mode": "subagent",
-      "model": "nvidia/nvidia/nemotron-3-ultra-550b-a55b",
+      "model": "opencode/muse-ember-1.1-free",
       "system": "You are a general-purpose agent for tasks that don't fit specialized agents: research, documentation, cross-cutting refactoring, and coordination. For code review use the reviewer agent; for commits/PRs/merges use gitops (both defined in opencode.jsonc).",
       "permissions": [
         { "action": "edit", "resource": "**", "effect": "allow" },
