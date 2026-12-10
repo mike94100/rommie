@@ -17,7 +17,11 @@ class SessionManager:
 
     def __init__(self) -> None:
         self.settings = get_settings()
-        self.signer = TimestampSigner(self.settings.auth.session.secret)
+        # Never sign with an empty (forgeable) secret: fall back to an
+        # ephemeral per-process secret for dev/test. Production fail-fast
+        # lives in rommie.main.create_app.
+        secret = self.settings.auth.session.secret or secrets.token_urlsafe(32)
+        self.signer = TimestampSigner(secret)
 
     def create_session_id(self) -> str:
         """Create a new session ID."""

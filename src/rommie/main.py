@@ -4,6 +4,7 @@ A FastAPI application for managing game ROM files with RomM integration,
 external search APIs, and download sources.
 """
 
+import secrets
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -109,11 +110,30 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
+    # Fail closed in production: a missing/short session secret would let
+    # anyone forge signed session cookies (the fallback below is ephemeral
+    # per-process and dev/test only — never a public constant).
+    session_secret = settings.auth.session.secret
+    if settings.app.env == "production":
+        if len(session_secret) < 32:
+            raise RuntimeError(
+                "ROMMIE_AUTH__SESSION__SECRET must be set to at least 32 characters in production"
+            )
+        if settings.auth.mode == "single" and not settings.auth.admin_api_key:
+            raise RuntimeError(
+                "ROMMIE_AUTH__ADMIN_API_KEY must be set in single-user mode in production"
+            )
+    elif not session_secret:
+        logger.warning(
+            "auth.session.secret not set; using an ephemeral per-process secret (dev/test only)"
+        )
+        session_secret = secrets.token_urlsafe(32)
+
     # Session middleware (required by the OIDC login/callback handlers,
     # which read/write request.session for PKCE state)
     app.add_middleware(
         SessionMiddleware,
-        secret_key=settings.auth.session.secret or "rommie-insecure-dev-secret-change-me",
+        secret_key=session_secret,
         session_cookie=settings.auth.session.cookie_name,
         max_age=settings.auth.session.ttl_days * 86400,
         same_site="lax",
