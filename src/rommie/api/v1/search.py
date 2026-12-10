@@ -10,7 +10,12 @@ from rommie.config import get_settings
 from rommie.database import get_db_session
 from rommie.schemas.search import SearchResponse
 from rommie.search.cache import SearchCacheManager
-from rommie.search.unified import SearchResult, UnifiedSearch
+from rommie.search.unified import (
+    SearchResult,
+    UnifiedSearch,
+    search_result_from_dict,
+    search_result_to_dict,
+)
 
 router = APIRouter(prefix="/search", tags=["Search"])
 
@@ -37,7 +42,7 @@ async def search_games(
         # Try cache first
         cached_results = await cache.get("unified", q, console)
         if cached_results:
-            results = [SearchResult(**r) for r in cached_results]
+            results = [search_result_from_dict(r) for r in cached_results]
         else:
             # Search across sources
             results = await unified_search.search_unified(
@@ -47,7 +52,7 @@ async def search_games(
             )
 
             # Cache results
-            await cache.set("unified", q, [r.__dict__ for r in results], console)
+            await cache.set("unified", q, [search_result_to_dict(r) for r in results], console)
 
         # Apply pagination
         total = len(results)

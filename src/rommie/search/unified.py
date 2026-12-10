@@ -1,6 +1,7 @@
 """Unified search combining multiple sources."""
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass
 from enum import StrEnum
 from typing import Any
 
@@ -57,6 +58,53 @@ class GameMetadata:
     metadata_providers: dict[str, str]
     dat_name: str | None
     dat_source: str | None
+
+
+def _coerce_enum[EnumT: StrEnum](cls: type[EnumT], value: Any, fallback: EnumT) -> EnumT:
+    if isinstance(value, cls):
+        return value
+    try:
+        return cls(str(value))
+    except ValueError:
+        return fallback
+
+
+def search_result_to_dict(result: SearchResult) -> dict[str, Any]:
+    """Serialize a SearchResult to a JSON-safe dict for the search cache."""
+    data = asdict(result)
+    data["confidence"] = result.confidence.value
+    data["matched_by"] = result.matched_by.value
+    return data
+
+
+def search_result_from_dict(data: Mapping[str, Any]) -> SearchResult:
+    """Rebuild a SearchResult from its cached dict form (post-JSON round-trip)."""
+    game_defaults: dict[str, Any] = {
+        "name": "",
+        "console": "",
+        "region": None,
+        "developer": None,
+        "publisher": None,
+        "release_date": None,
+        "genre": [],
+        "players": None,
+        "description": None,
+        "hashes": {},
+        "file_size": None,
+        "cover_url": None,
+        "screenshots": [],
+        "metadata_providers": {},
+        "dat_name": None,
+        "dat_source": None,
+    }
+    game_data = {**game_defaults, **dict(data.get("game") or {})}
+    return SearchResult(
+        source=str(data.get("source", "")),
+        confidence=_coerce_enum(MatchConfidence, data.get("confidence"), MatchConfidence.LOW),
+        game=GameMetadata(**game_data),
+        matched_by=_coerce_enum(MatchMethod, data.get("matched_by"), MatchMethod.NAME),
+        metadata_providers=dict(data.get("metadata_providers") or {}),
+    )
 
 
 class UnifiedSearch:
