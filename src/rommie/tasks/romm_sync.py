@@ -21,6 +21,28 @@ def romm_full_sync_task(self: Any, triggered_by: str = "schedule") -> dict:
     return asyncio.run(_romm_full_sync_async(triggered_by))
 
 
+def _plan_deletions(existing_ids: set, seen_ids: set) -> set:
+    """Decide which mirrored games are gone from RomM — safely.
+
+    Raises RuntimeError (aborting the sync, no deletions committed) when the
+    RomM response looks empty or implausibly different from the mirror:
+    either nothing was seen while rows exist, or more than half (and >10)
+    of existing rows would be deleted. A mis-shaped/short RomM response
+    must never mass-delete the local mirror.
+    """
+    removed = set(existing_ids) - set(seen_ids)
+    if existing_ids and not seen_ids:
+        raise RuntimeError(
+            "RomM returned no games but mirror is non-empty; aborting sync without deletions"
+        )
+    if len(removed) > max(10, len(existing_ids) // 2):
+        raise RuntimeError(
+            f"Refusing mass deletion: {len(removed)}/{len(existing_ids)} mirrored games "
+            "missing from RomM response; aborting sync without deletions"
+        )
+    return removed
+
+
 async def _romm_full_sync_async(triggered_by: str) -> dict:
     db.initialize()
 
@@ -33,7 +55,9 @@ async def _romm_full_sync_async(triggered_by: str) -> dict:
         session.add(sync_log)
         await session.commit()
         await session.refresh(sync_log)
+        sync_log_id = sync_log.id
 
+        client: RomMClient | None = None
         try:
             client = RomMClient()
 
@@ -54,7 +78,11 @@ async def _romm_full_sync_async(triggered_by: str) -> dict:
 
             while True:
                 response = await client.get_library(page=page, limit=page_size)
-                games = response.get("games", [])
+                games = response.get("games")
+                if not isinstance(games, list):
+                    raise RuntimeError(
+                        f"Unexpected RomM library response on page {page}: missing 'games' list"
+                    )
 
                 if not games:
                     break
@@ -86,8 +114,9 @@ async def _romm_full_sync_async(triggered_by: str) -> dict:
                 if len(games) < page_size:
                     break
 
-            # Remove games no longer in RomM
-            removed_ids = existing_ids - seen_ids
+            # Remove games no longer in RomM (guarded against empty/implausible
+            # responses — raises without committing any deletions)
+            removed_ids = _plan_deletions(existing_ids, seen_ids)
             if removed_ids:
                 for rid in removed_ids:
                     result = await session.execute(select(RomMGame).where(RomMGame.id == rid))
@@ -123,12 +152,21 @@ async def _romm_full_sync_async(triggered_by: str) -> dict:
         except Exception as e:
             logger.exception("RomM full sync failed", error=str(e))
 
-            sync_log.status = "failed"
-            sync_log.error_message = str(e)
-            sync_log.completed_at = datetime.now(UTC)
-            await session.commit()
+            # Roll back any partial upserts/deletes, then record the failure
+            # on a freshly loaded log row (committing on the dirty session
+            # would re-raise the original integrity error).
+            await session.rollback()
+            failed_log = await session.get(RomMSyncLog, sync_log_id)
+            if failed_log is not None:
+                failed_log.status = "failed"
+                failed_log.error_message = str(e)
+                failed_log.completed_at = datetime.now(UTC)
+                await session.commit()
 
             return {"success": False, "error": str(e)}
+        finally:
+            if client is not None:
+                await client.close()
 
 
 @celery_app.task(bind=True, max_retries=2, default_retry_delay=300)
@@ -179,6 +217,7 @@ async def _romm_incremental_sync_async() -> dict:
         session.add(sync_log)
         await session.commit()
         await session.refresh(sync_log)
+        sync_log_id = sync_log.id
 
         client = RomMClient()
         try:
@@ -190,7 +229,11 @@ async def _romm_incremental_sync_async() -> dict:
             page_size = 100
             while True:
                 response = await client.get_library(page=page, limit=page_size)
-                games = response.get("games", [])
+                games = response.get("games")
+                if not isinstance(games, list):
+                    raise RuntimeError(
+                        f"Unexpected RomM library response on page {page}: missing 'games' list"
+                    )
                 if not games:
                     break
 
@@ -244,10 +287,13 @@ async def _romm_incremental_sync_async() -> dict:
         except Exception as e:
             logger.exception("RomM incremental sync failed", error=str(e))
 
-            sync_log.status = "failed"
-            sync_log.error_message = str(e)
-            sync_log.completed_at = datetime.now(UTC)
-            await session.commit()
+            await session.rollback()
+            failed_log = await session.get(RomMSyncLog, sync_log_id)
+            if failed_log is not None:
+                failed_log.status = "failed"
+                failed_log.error_message = str(e)
+                failed_log.completed_at = datetime.now(UTC)
+                await session.commit()
 
             return {"success": False, "error": str(e)}
         finally:
