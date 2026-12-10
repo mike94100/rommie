@@ -173,9 +173,20 @@ jobs:
 
       - name: Wait for services
         run: |
-          sleep 5
-          pg_isready -h localhost -p 5432 -U rommie -d rommie
-          valkey-cli -h localhost -p 6379 ping
+          # pg_isready is preinstalled on the runner; valkey-cli is not (it
+          # only exists inside the service container), so ping Valkey with
+          # the valkey PyPI client installed above. Service containers
+          # already gate on healthchecks; this is a belt-and-braces wait.
+          for i in $(seq 1 15); do
+            if pg_isready -h localhost -p 5432 -U rommie -d rommie && \
+               poetry run python -c "import valkey; assert valkey.Valkey.from_url('redis://localhost:6379').ping()"; then
+              echo "services ready"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "services did not become ready in time"
+          exit 1
 
       - name: Run migrations
         run: poetry run alembic upgrade head
