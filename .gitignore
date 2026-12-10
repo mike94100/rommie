@@ -46,7 +46,7 @@ data/valkey/
 data/qbittorrent/
 
 # Downloads
-downloads/
+/downloads/
 
 # Test artifacts
 .coverage
