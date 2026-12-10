@@ -9,6 +9,31 @@ def test_all_mappers_configure():
     configure_mappers()  # raises on ambiguous FKs / bad back_populates
 
 
+def test_database_initialize_in_test_env(monkeypatch):
+    """Test env uses NullPool, which rejects pool_size/max_overflow kwargs."""
+    import asyncio
+
+    from sqlalchemy.pool import NullPool
+
+    monkeypatch.setenv("ROMMIE_CONFIG_PATH", "/dev/null")
+    monkeypatch.setenv("ROMMIE_APP__ENV", "test")
+    monkeypatch.setenv(
+        "ROMMIE_DATABASE__URL", "postgresql+asyncpg://rommie:pass@localhost:5432/rommie"
+    )
+
+    from rommie.config import get_settings
+    from rommie.database import Database
+
+    get_settings.cache_clear()
+    try:
+        database = Database()
+        database.initialize()  # must not raise TypeError on pool kwargs
+        assert isinstance(database.engine.pool, NullPool)
+        asyncio.run(database.close())
+    finally:
+        get_settings.cache_clear()
+
+
 def test_download_request_relationships_resolve():
     from rommie.models.download import DownloadRequest
 

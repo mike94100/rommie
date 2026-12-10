@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Any
 
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
@@ -32,14 +33,19 @@ class Database:
         """Initialize the database engine and session factory."""
         settings = get_settings()
 
-        self._engine = create_async_engine(
-            settings.database.url,
-            pool_size=settings.database.pool_size,
-            max_overflow=settings.database.max_overflow,
-            pool_pre_ping=True,
-            poolclass=NullPool if settings.app.env == "test" else None,
-            echo=settings.app.env == "development",
-        )
+        # NullPool (test env) rejects pool_size/max_overflow kwargs, so only
+        # pass them for the default QueuePool.
+        engine_kwargs: dict[str, Any] = {
+            "pool_pre_ping": True,
+            "echo": settings.app.env == "development",
+        }
+        if settings.app.env == "test":
+            engine_kwargs["poolclass"] = NullPool
+        else:
+            engine_kwargs["pool_size"] = settings.database.pool_size
+            engine_kwargs["max_overflow"] = settings.database.max_overflow
+
+        self._engine = create_async_engine(settings.database.url, **engine_kwargs)
 
         self._session_factory = async_sessionmaker(
             self._engine,
