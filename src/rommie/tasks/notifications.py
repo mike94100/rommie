@@ -2,6 +2,7 @@
 
 import asyncio
 from typing import Any
+from urllib.parse import urlparse
 from uuid import UUID
 
 import apprise
@@ -15,6 +16,17 @@ from rommie.models.notification import NotificationLog
 from rommie.utils.logging import get_logger
 
 logger = get_logger(__name__)
+
+
+def _redact_apprise_urls(urls: list[str] | None) -> list[str]:
+    """Scheme-only form for storage: Apprise URLs embed credentials
+    (webhook tokens, passwords, userinfo) and must never be persisted."""
+    redacted: list[str] = []
+    for url in urls or []:
+        scheme = urlparse(url).scheme
+        redacted.append(f"{scheme}://***" if scheme else "***")
+    return redacted
+
 
 # Event type configurations
 NOTIFICATION_EVENTS = {
@@ -88,7 +100,7 @@ async def _send_notification_async(
             title=title,
             body=body,
             notify_type=notify_type,
-            apprise_urls=apprise_urls,
+            apprise_urls=_redact_apprise_urls(apprise_urls),
             status="pending",
         )
         session.add(notification)
