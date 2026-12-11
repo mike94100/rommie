@@ -1,7 +1,7 @@
 """Cleanup Celery tasks."""
 
 import asyncio
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 from sqlalchemy import CursorResult, delete
@@ -13,6 +13,11 @@ from rommie.models.search_cache import SearchCache
 from rommie.utils.logging import get_logger
 
 logger = get_logger(__name__)
+
+
+def _cutoff(days: int, now: datetime | None = None) -> datetime:
+    """Cutoff ``days`` before ``now`` (month-boundary safe)."""
+    return (now or datetime.now(UTC)) - timedelta(days=days)
 
 
 @celery_app.task
@@ -73,7 +78,7 @@ def cleanup_old_download_jobs_task(days: int = 30) -> dict:
 
 async def _cleanup_old_download_jobs_async(days: int) -> dict:
     db.initialize()
-    cutoff = datetime.now(UTC).replace(day=datetime.now().day - days)
+    cutoff = _cutoff(days)
 
     async with db.session() as session:
         from rommie.models.download import DownloadJob
@@ -102,7 +107,7 @@ def cleanup_old_notifications_task(days: int = 90) -> dict:
 
 async def _cleanup_old_notifications_async(days: int) -> dict:
     db.initialize()
-    cutoff = datetime.now(UTC).replace(day=datetime.now().day - days)
+    cutoff = _cutoff(days)
 
     async with db.session() as session:
         from rommie.models.notification import NotificationLog
