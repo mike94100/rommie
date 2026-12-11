@@ -1,21 +1,32 @@
 """Admin API endpoints."""
 
+import os
 import shutil
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+import tomli
+import tomli_w
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import ValidationError
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from rommie.auth.middleware import require_admin
-from rommie.config import get_settings
+from rommie.config import _env_overrides, _validate_without_env, get_settings, reload_settings
 from rommie.database import get_db_session
 from rommie.models.download import DownloadJob, DownloadRequest
 from rommie.models.romm_game import RomMGame
 from rommie.models.user import User
-from rommie.schemas.admin import StatsResponse, UserListResponse, UserUpdate
+from rommie.schemas.admin import (
+    AdminSettingsResponse,
+    SettingsFieldResponse,
+    SettingsUpdateRequest,
+    StatsResponse,
+    UserListResponse,
+    UserUpdate,
+)
 from rommie.utils.logging import get_recent_logs
 
 router = APIRouter(prefix="/admin", tags=["Admin"])
@@ -195,6 +206,168 @@ async def get_stats(
         database_size=await _database_size(session),
         cache_size=await _cache_size(),
     )
+
+
+# --- Admin settings (env-locked keys are read-only; file-backed keys persist) ---
+
+_SECRET_PATHS = {
+    "auth.admin_api_key",
+    "auth.oidc.client_secret",
+    "auth.session.secret",
+    "romm.api_key",
+    "search.playmatch_api_key",
+    "search.hasheous_api_key",
+    "sources.minerva.qbittorrent_pass",
+    "database.url",
+    "valkey.url",
+    "celery.broker_url",
+    "celery.result_backend",
+    "apprise.urls",
+    "apprise.request_created",
+    "apprise.request_approved",
+    "apprise.request_denied",
+    "apprise.download_started",
+    "apprise.download_completed",
+    "apprise.download_failed",
+    "apprise.romm_sync_completed",
+    "apprise.romm_sync_failed",
+    "apprise.source_health_degraded",
+}
+
+_EDITABLE_PATHS = {
+    "app.name",
+    "app.base_url",
+    "app.log_level",
+    "app.log_format",
+    "romm.url",
+    "romm.library_path",
+    "romm.sync_on_startup",
+    "romm.sync_cron",
+    "search.cache_ttl_days",
+    "sources.lolroms.enabled",
+    "sources.lolroms.base_url",
+    "sources.lolroms.rate_limit",
+    "sources.minerva.enabled",
+    "sources.minerva.base_url",
+    "sources.minerva.qbittorrent_url",
+    "sources.minerva.qbittorrent_category",
+    "sources.minerva.qbittorrent_save_path",
+    "sources.minerva.use_hardlinks",
+    "downloads.staging_path",
+    "downloads.max_concurrent",
+    "downloads.chunk_size",
+    "downloads.timeout_seconds",
+    "downloads.retry_attempts",
+    "downloads.retry_delay_seconds",
+    "dat_naming.enabled",
+    "dat_naming.default_source",
+    "dat_naming.console_overrides",
+    "backup.enabled",
+    "backup.cron",
+    "backup.keep",
+    "backup.directory",
+}
+
+
+def _flatten(data: dict[str, Any], prefix: str = "") -> dict[str, Any]:
+    flat: dict[str, Any] = {}
+    for key, value in data.items():
+        path = f"{prefix}.{key}" if prefix else key
+        if isinstance(value, dict):
+            flat.update(_flatten(value, path))
+        else:
+            flat[path] = value
+    return flat
+
+
+def _env_locked_paths() -> set[str]:
+    return set(_flatten(_env_overrides()))
+
+
+def _settings_view() -> AdminSettingsResponse:
+    settings = get_settings()
+    locked = _env_locked_paths()
+    fields: dict[str, SettingsFieldResponse] = {}
+    for path, value in _flatten(settings.model_dump()).items():
+        secret = path in _SECRET_PATHS
+        fields[path] = SettingsFieldResponse(
+            value=None if secret else value,
+            locked=secret or path in locked or path not in _EDITABLE_PATHS,
+            secret=secret,
+        )
+    config_path = getattr(settings, "_config_path", None)
+    writable = config_path is not None and os.access(config_path, os.W_OK)
+    return AdminSettingsResponse(
+        fields=fields,
+        config_path=str(config_path) if config_path else None,
+        writable=writable,
+    )
+
+
+def _apply_updates(merged: dict[str, Any], updates: dict[str, Any]) -> None:
+    for dotted, value in updates.items():
+        parts = dotted.split(".")
+        node = merged
+        for part in parts[:-1]:
+            existing = node.get(part)
+            if not isinstance(existing, dict):
+                existing = {}
+                node[part] = existing
+            node = existing
+        node[parts[-1]] = value
+
+
+@router.get("/settings", response_model=AdminSettingsResponse, summary="Get settings")
+async def get_admin_settings(
+    user_data: tuple = Depends(require_admin),
+) -> AdminSettingsResponse:
+    """Current settings with per-key lock/secret flags (admin only)."""
+    return _settings_view()
+
+
+@router.patch("/settings", response_model=AdminSettingsResponse, summary="Update settings")
+async def update_admin_settings(
+    payload: SettingsUpdateRequest,
+    user_data: tuple = Depends(require_admin),
+) -> AdminSettingsResponse:
+    """Update file-backed settings and persist them to config.toml (admin only).
+
+    Keys set via ROMMIE_* environment variables are locked; secret keys are
+    never editable through this API. Untouched file values (including any
+    secrets already in the file) are preserved verbatim.
+    """
+    settings = get_settings()
+    config_path = getattr(settings, "_config_path", None)
+    if config_path is None:
+        raise HTTPException(
+            status_code=409,
+            detail="No config file is loaded; settings are env-only and cannot be persisted",
+        )
+
+    locked = _env_locked_paths()
+    for path in payload.updates:
+        if path in _SECRET_PATHS or path not in _EDITABLE_PATHS or path in locked:
+            reason = "locked by environment" if path in locked else "not editable"
+            raise HTTPException(status_code=422, detail=f"Setting {path} is {reason}")
+
+    path_obj = Path(config_path)
+    raw: dict[str, Any] = (
+        tomli.loads(path_obj.read_text(encoding="utf-8")) if path_obj.exists() else {}
+    )
+    merged: dict[str, Any] = {**raw}
+    _apply_updates(merged, payload.updates)
+
+    try:
+        _validate_without_env(merged)
+    except ValidationError as e:
+        raise HTTPException(status_code=422, detail=f"Invalid settings: {e}") from e
+
+    tmp_path = path_obj.with_suffix(".toml.tmp")
+    tmp_path.write_text(tomli_w.dumps(merged), encoding="utf-8")
+    os.replace(tmp_path, path_obj)
+
+    reload_settings()
+    return _settings_view()
 
 
 @router.get("/logs", summary="Get recent logs")

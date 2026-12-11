@@ -151,6 +151,15 @@ async def test_auth_login_redirects_browsers_to_spa_login(app_client):
     assert api_resp.status_code == 400
 
 
+async def test_single_mode_admin_provisioning_is_race_safe(app_client):
+    import asyncio
+
+    # Fresh truncated DB: admin@rommie.local does not exist yet. Concurrent
+    # first requests must all succeed (loser rolls back + re-selects).
+    responses = await asyncio.gather(*[app_client.get("/api/library") for _ in range(5)])
+    assert all(resp.status_code == 200 for resp in responses)
+
+
 async def test_public_surface_requires_auth(app_client):
     from rommie.database import db
     from rommie.models.romm_game import RomMGame
@@ -191,6 +200,44 @@ async def test_public_surface_requires_auth(app_client):
     # Art proxy refuses loopback targets even for authenticated users.
     art = await app_client.get("/api/games/game-art/art")
     assert art.status_code == 502
+
+
+async def test_admin_settings_patch_persists_and_locks_env(app_client, monkeypatch, tmp_path):
+    from rommie.config import get_settings
+
+    cfg = tmp_path / "config.toml"
+    cfg.write_text('[app]\nname = "Before"\n', encoding="utf-8")
+    monkeypatch.setenv("ROMMIE_CONFIG_PATH", str(cfg))
+    monkeypatch.setenv("ROMMIE_ROMM__URL", "http://locked.example:8080")
+    get_settings.cache_clear()
+    try:
+        view = await app_client.get("/api/admin/settings")
+        assert view.status_code == 200
+        fields = view.json()["fields"]
+        assert fields["app.name"]["value"] == "Before"
+        assert fields["app.name"]["locked"] is False
+        assert fields["romm.url"]["locked"] is True
+        assert fields["auth.session.secret"]["value"] is None
+        assert fields["auth.session.secret"]["secret"] is True
+
+        patched = await app_client.patch(
+            "/api/admin/settings", json={"updates": {"app.name": "After"}}
+        )
+        assert patched.status_code == 200
+        assert patched.json()["fields"]["app.name"]["value"] == "After"
+        assert "After" in cfg.read_text(encoding="utf-8")
+
+        locked = await app_client.patch(
+            "/api/admin/settings", json={"updates": {"romm.url": "http://evil.example"}}
+        )
+        assert locked.status_code == 422
+
+        secret = await app_client.patch(
+            "/api/admin/settings", json={"updates": {"auth.admin_api_key": "pwned"}}
+        )
+        assert secret.status_code == 422
+    finally:
+        get_settings.cache_clear()
 
 
 async def test_source_registry_refreshes_and_health_updates(app_client):
