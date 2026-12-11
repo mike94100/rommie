@@ -36,8 +36,10 @@ async def get_current_user(
                 detail="Invalid API key",
             )
 
-        # Create or get admin user
+        # Create or get admin user (race-safe: on unique-email conflict from
+        # a concurrent first request, roll back and re-select the winner)
         from sqlalchemy import select
+        from sqlalchemy.exc import IntegrityError
 
         result = await db_session.execute(select(User).where(User.email == "admin@rommie.local"))
         user = result.scalar_one_or_none()
@@ -50,7 +52,19 @@ async def get_current_user(
                 is_active=True,
             )
             db_session.add(user)
-            await db_session.commit()
+            try:
+                await db_session.commit()
+            except IntegrityError:
+                await db_session.rollback()
+                result = await db_session.execute(
+                    select(User).where(User.email == "admin@rommie.local")
+                )
+                user = result.scalar_one_or_none()
+            if user is None:  # pragma: no cover - conflict winner must exist
+                raise HTTPException(
+                    status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                    detail="Failed to provision admin user",
+                )
             await db_session.refresh(user)
 
         # Create a dummy session object

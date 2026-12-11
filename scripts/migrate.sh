@@ -41,7 +41,7 @@ Options:
   -h, --help           Show this help
 
 Environment:
-  ROMMIE_DATABASE_URL  Database URL (overrides config)
+  ROMMIE_DATABASE__URL  Database URL (overrides config)
 
 Examples:
   ./scripts/migrate.sh upgrade

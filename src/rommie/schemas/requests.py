@@ -1,6 +1,7 @@
 """Download Request API schemas."""
 
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -24,7 +25,9 @@ class RequestUpdate(BaseModel):
 
     model_config = ConfigDict(from_attributes=True)
 
-    status: str | None = None  # APPROVED | DENIED
+    # Admin decisions only — system-driven states (DOWNLOADING/COMPLETED/…)
+    # are set by download tasks, never accepted from clients.
+    status: Literal["PENDING", "APPROVED", "DENIED"] | None = None
     priority: int | None = Field(None, ge=1, le=10)
     admin_notes: str | None = None
 

@@ -3,7 +3,7 @@
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import func, select
+from sqlalchemy import String, cast, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from rommie.auth.middleware import require_admin, require_auth
@@ -18,6 +18,15 @@ from rommie.schemas.library import (
 )
 
 router = APIRouter(prefix="/library", tags=["Library"])
+
+_SORT_FIELDS = {
+    "name": RomMGame.name,
+    "console": RomMGame.console,
+    "release_date": RomMGame.release_date,
+    "file_size": RomMGame.file_size,
+    "created_at": RomMGame.created_at,
+    "updated_at": RomMGame.updated_at,
+}
 
 
 @router.get("", response_model=LibraryResponse, summary="Get RomM library")
@@ -42,7 +51,12 @@ async def get_library(
     if region:
         query = query.where(RomMGame.region.ilike(f"%{region}%"))
     if genre:
-        query = query.where(RomMGame.genre.op("@>")([genre]))
+        # @> is Postgres/JSONB-only (prod); fall back to text match elsewhere
+        # (SQLite dev/tests store the JSON array as text).
+        if session.get_bind().dialect.name == "postgresql":
+            query = query.where(RomMGame.genre.op("@>")([genre]))
+        else:
+            query = query.where(cast(RomMGame.genre, String).ilike(f"%{genre}%"))
     if search:
         query = query.where(RomMGame.name.ilike(f"%{search}%"))
 
@@ -50,8 +64,13 @@ async def get_library(
     count_query = select(func.count()).select_from(query.subquery())
     total = await session.scalar(count_query) or 0
 
-    # Sort
-    sort_field = getattr(RomMGame, sort, RomMGame.name)
+    # Sort (allowlisted — arbitrary attributes are a 422, not a 500)
+    sort_field = _SORT_FIELDS.get(sort)
+    if sort_field is None:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Invalid sort field '{sort}'; allowed: {', '.join(sorted(_SORT_FIELDS))}",
+        )
     if order == "desc":
         query = query.order_by(sort_field.desc())
     else:

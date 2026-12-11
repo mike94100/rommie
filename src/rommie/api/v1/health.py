@@ -1,5 +1,6 @@
 """Health check endpoints."""
 
+import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -31,12 +32,12 @@ async def readiness_check(session: AsyncSession = Depends(get_db_session)) -> di
     checks = {}
     all_healthy = True
 
-    # Database check
+    # Database check (failure detail trimmed: this endpoint is unauthenticated)
     try:
         await session.execute(text("SELECT 1"))
         checks["database"] = "healthy"
-    except Exception as e:
-        checks["database"] = f"unhealthy: {str(e)}"
+    except Exception:
+        checks["database"] = "unhealthy"
         all_healthy = False
 
     # Valkey check
@@ -47,20 +48,22 @@ async def readiness_check(session: AsyncSession = Depends(get_db_session)) -> di
     try:
         await valkey_client.ping()
         checks["valkey"] = "healthy"
-    except Exception as e:
-        checks["valkey"] = f"unhealthy: {str(e)}"
+    except Exception:
+        checks["valkey"] = "unhealthy"
         all_healthy = False
     finally:
         await valkey_client.aclose()
 
-    # Celery check
-    try:
-        # Check if we can connect to broker
+    # Celery check (sync connect offloaded so it cannot block the event loop)
+    def _celery_ping() -> None:
         with celery_app.connection() as conn:
             conn.connect()
+
+    try:
+        await asyncio.to_thread(_celery_ping)
         checks["celery"] = "healthy"
-    except Exception as e:
-        checks["celery"] = f"unhealthy: {str(e)}"
+    except Exception:
+        checks["celery"] = "unhealthy"
         all_healthy = False
 
     if not all_healthy:

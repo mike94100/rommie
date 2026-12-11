@@ -25,8 +25,8 @@ Non-obvious decisions that shape most tasks:
 - `git status` first. Preserve unrelated WIP — do not stash, revert, or commit it as part of your task. Run the smoke check under Commands before assuming a runnable baseline.
 - Unified container is the single truth: `docker/Dockerfile` + `docker/entrypoint.sh` + `docker/docker-compose.yml` (the old per-process `Dockerfile.{api,worker,beat}` are gone; CI/scripts/dev-compose all point at the unified file).
 - Lockfiles are committed: `poetry.lock` (Poetry 2.5.2; `pyproject.toml` is PEP-621, so installs use `--extras dev`, not `--with dev`) and `web/pnpm-lock.yaml` (pinned via `packageManager` in `web/package.json`). Regenerate deliberately with the pinned tool versions and commit the result.
-- Test suites: `tests/unit/` (hermetic), `tests/integration/` (real PostgreSQL via `ROMMIE_DATABASE_URL` env or testcontainers; skips cleanly without either), `web/src/**/*.test.ts` (Vitest), `web/tests/e2e/` (Playwright smoke). `.secrets.baseline` exists for the detect-secrets hook.
-- Known remaining limits: `/config` is mounted read-only in prod (`Settings.save()` exists but has no caller wiring it to persistence); admin logs are an in-memory ring buffer (lost on restart, single-process only); RomM incremental sync upserts changed games but never infers deletions (full sync's job).
+- Test suites: `tests/unit/` (hermetic), `tests/integration/` (real PostgreSQL via `ROMMIE_DATABASE__URL` env or testcontainers; skips cleanly without either), `web/src/**/*.test.ts` (Vitest), `web/tests/e2e/` (Playwright smoke). `.secrets.baseline` exists for the detect-secrets hook.
+- Known remaining limits: admin logs are an in-memory ring buffer (lost on restart, single-process only); RomM incremental sync upserts changed games but never infers deletions (full sync's job).
 
 ## Build & test commands
 
@@ -93,7 +93,7 @@ docker compose -f docker/docker-compose.yml up -d
 - Precedence (fixed in `config.py`): `ROMMIE_*` env vars override `config.toml`. `_env_overrides()` overlays env values onto the TOML dict before validation (pydantic-settings alone would rank init kwargs above env), and `_validate_without_env` prevents the env source re-parsing the merged dict. List-valued env vars accept comma-separated or JSON. No file found → env-only through the same path.
 - Adding a setting means touching **all** of: `src/rommie/config.py` (model + default), `config.toml.example`, `.env.example`, and the pass-through env in `docker/docker-compose.yml` (using compose's short var names, see Deployment). Miss one and the setting silently doesn't exist in that deployment mode.
 - Scheduling/concurrency wiring: `romm.sync_cron` and `celery.beat_schedule` config entries are honoured by `_build_beat_schedule()` in `celery_app.py` (invalid cron falls back to daily 03:00). Worker concurrency is `downloads.max_concurrent` (`ROMMIE_DOWNLOADS__MAX_CONCURRENT`); the entrypoint/compose host name `DOWNLOAD_CONCURRENCY` remains as a legacy alias.
-- `Settings.save()` exists but prod mounts `/config` read-only, so runtime config writes won't persist there. Verify any admin-settings flow against the actual mount before extending it.
+- Admin settings (`GET/PATCH /api/admin/settings` + Settings page): only file-backed, allowlisted keys are editable and persist to `config.toml` (`./config` mount is writable — host file must be writable by uid 1000). Keys set via `ROMMIE_*` env are **locked** (shown disabled), secret keys are never returned or editable, and untouched file values/secrets are preserved verbatim on write.
 - `app.env == "development"` auto-creates tables on startup (`create_tables`) — handy locally, but it masks missing migrations. Never rely on it to validate a migration; run `alembic upgrade head` against a clean DB.
 
 ## Commits & pull requests

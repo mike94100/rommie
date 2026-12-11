@@ -9,17 +9,39 @@ import httpx
 
 
 class TorrentState(StrEnum):
-    """qBittorrent torrent states."""
+    """qBittorrent torrent states (WebUI API v2 `state` values).
 
-    DOWNLOADING = "downloading"
-    STALLED_DL = "stalledDL"
-    UPLOADING = "uploading"
-    STALLED_UP = "stalledUP"
-    CHECKING = "checking"
-    PAUSED = "paused"
-    COMPLETED = "completed"
+    Note there is no "completed" state value: finished torrents report an
+    UP-family state with progress == 1.0. Use TorrentInfo.is_complete.
+    """
+
     ERROR = "error"
     MISSING_FILES = "missingFiles"
+    UPLOADING = "uploading"
+    PAUSED_UP = "pausedUP"
+    QUEUED_UP = "queuedUP"
+    STALLED_UP = "stalledUP"
+    CHECKING_UP = "checkingUP"
+    FORCED_UP = "forcedUP"
+    ALLOCATING = "allocating"
+    DOWNLOADING = "downloading"
+    META_DL = "metaDL"
+    PAUSED_DL = "pausedDL"
+    QUEUED_DL = "queuedDL"
+    STALLED_DL = "stalledDL"
+    CHECKING_DL = "checkingDL"
+    FORCED_DL = "forcedDL"
+    CHECKING_RESUME_DATA = "checkingResumeData"
+    MOVING = "moving"
+    UNKNOWN = "unknown"
+
+    @classmethod
+    def from_str(cls, value: str) -> "TorrentState":
+        """Parse a wire state, mapping unrecognised values to UNKNOWN."""
+        try:
+            return cls(value)
+        except ValueError:
+            return cls.UNKNOWN
 
 
 @dataclass
@@ -42,6 +64,11 @@ class TorrentInfo:
     category: str
     save_path: str
     completion_on: int | None = None
+
+    @property
+    def is_complete(self) -> bool:
+        """Download finished (any UP/checkingUP state at full progress)."""
+        return self.progress >= 1.0
 
 
 class QBittorrentClient:
@@ -194,7 +221,7 @@ class QBittorrentClient:
             TorrentInfo(
                 hash=t["hash"],
                 name=t["name"],
-                state=TorrentState(t["state"]),
+                state=TorrentState.from_str(t["state"]),
                 progress=t["progress"],
                 downloaded=t["downloaded"],
                 uploaded=t["uploaded"],

@@ -125,7 +125,7 @@ services:
       - ROMMIE_BACKUP__CRON=${BACKUP_CRON:-0 1 * * *}
       - ROMMIE_BACKUP__KEEP=${BACKUP_KEEP:-7}
     volumes:
-      - ./config:/config:ro
+      - ./config:/config
       - ${ROMM_LIBRARY_PATH:-/mnt/roms}:/roms:rw
       - ./downloads:/downloads
       - ./data:/data
