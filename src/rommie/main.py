@@ -33,27 +33,11 @@ from rommie.api.v1 import (
 from rommie.auth.middleware import require_admin
 from rommie.config import get_settings
 from rommie.database import db
-from rommie.utils.logging import install_log_buffer
+from rommie.utils.logging import configure_logging
 
-# Configure structured logging
-structlog.configure(
-    processors=[
-        structlog.stdlib.filter_by_level,
-        structlog.stdlib.add_logger_name,
-        structlog.stdlib.add_log_level,
-        structlog.stdlib.PositionalArgumentsFormatter(),
-        structlog.processors.TimeStamper(fmt="iso"),
-        structlog.processors.StackInfoRenderer(),
-        structlog.processors.format_exc_info,
-        structlog.processors.UnicodeDecoder(),
-        structlog.processors.JSONRenderer(),
-    ],
-    context_class=dict,
-    logger_factory=structlog.stdlib.LoggerFactory(),
-    wrapper_class=structlog.stdlib.BoundLogger,
-    cache_logger_on_first_use=True,
-)
-install_log_buffer()
+# Configure structured logging from [app] log_level/log_format
+_logging_settings = get_settings()
+configure_logging(_logging_settings.app.log_level, _logging_settings.app.log_format)
 
 logger = structlog.get_logger(__name__)
 

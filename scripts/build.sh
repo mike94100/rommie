@@ -165,7 +165,13 @@ main() {
     
     # Build unified image
     local failed=0
-    
+
+    if [[ "$PUSH" == "false" ]]; then
+        # docker buildx --load cannot load a multi-platform manifest list;
+        # local (non-push) builds use the first requested platform only.
+        PLATFORMS="${PLATFORMS%%,*}"
+    fi
+
     build_image "docker/Dockerfile" "rommie" || failed=1
     
     if [[ $failed -eq 0 ]]; then
