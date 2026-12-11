@@ -30,7 +30,10 @@ async def _check_all_sources_async() -> dict:
         results = {}
         for source in sources:
             try:
-                health = await check_source_health_task(source.id)
+                # Call the async impl directly: check_source_health_task is a
+                # sync Celery wrapper (asyncio.run) and cannot be awaited
+                # from inside a running event loop.
+                health = await _check_source_health_async(source.id)
                 results[source.id] = health
             except Exception as e:
                 logger.error("Health check failed", source_id=source.id, error=str(e))
