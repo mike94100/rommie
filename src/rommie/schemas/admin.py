@@ -1,7 +1,7 @@
 """Admin API schemas."""
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict
@@ -28,8 +28,30 @@ class UserUpdate(BaseModel):
 
     model_config = ConfigDict(from_attributes=True)
 
-    role: str | None = None  # admin | user
+    role: Literal["admin", "user"] | None = None
     is_active: bool | None = None
+
+
+class SettingsFieldResponse(BaseModel):
+    """One settings value with its editability."""
+
+    value: Any = None
+    locked: bool
+    secret: bool
+
+
+class AdminSettingsResponse(BaseModel):
+    """Current settings keyed by dotted path (e.g. ``app.name``)."""
+
+    fields: dict[str, SettingsFieldResponse]
+    config_path: str | None
+    writable: bool
+
+
+class SettingsUpdateRequest(BaseModel):
+    """Partial settings update keyed by dotted path."""
+
+    updates: dict[str, Any]
 
 
 class StatsResponse(BaseModel):
