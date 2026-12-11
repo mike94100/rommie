@@ -7,6 +7,9 @@ from typing import Any
 
 from rommie.search.hasheous import HasheousClient, HasheousGame
 from rommie.search.playmatch import PlaymatchClient, PlaymatchGame
+from rommie.utils.logging import get_logger
+
+logger = get_logger(__name__)
 
 
 class MatchConfidence(StrEnum):
@@ -113,6 +116,9 @@ class UnifiedSearch:
     def __init__(self) -> None:
         self.playmatch = PlaymatchClient()
         self.hasheous = HasheousClient()
+        # Errors from the most recent search_unified call ("provider: error").
+        # Callers use this to avoid caching total-failure empties as results.
+        self.last_errors: list[str] = []
 
     async def search_by_name(
         self,
@@ -128,8 +134,9 @@ class UnifiedSearch:
             pm_results = await self.playmatch.search(name, console, limit)
             for game in pm_results.results:
                 results.append(self._convert_playmatch(game))
-        except Exception:
-            pass  # Log error but continue
+        except Exception as e:
+            logger.warning("Playmatch search failed", error=str(e))
+            self.last_errors.append(f"playmatch: {e}")
 
         return results
 
@@ -144,8 +151,9 @@ class UnifiedSearch:
             game = await self.hasheous.lookup_multiple(hashes)
             if game:
                 results.append(self._convert_hasheous(game))
-        except Exception:
-            pass  # Log error but continue
+        except Exception as e:
+            logger.warning("Hasheous lookup failed", error=str(e))
+            self.last_errors.append(f"hasheous: {e}")
 
         return results
 
@@ -157,6 +165,7 @@ class UnifiedSearch:
         limit: int = 20,
     ) -> list[SearchResult]:
         """Search across all sources and merge results."""
+        self.last_errors = []
         all_results = []
 
         # Hash-based search (highest confidence)

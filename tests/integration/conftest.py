@@ -22,7 +22,6 @@ TABLES = (
     "notification_log",
     "download_jobs",
     "download_requests",
-    "search_cache",
     "romm_sync_log",
     "romm_games",
     "sessions",

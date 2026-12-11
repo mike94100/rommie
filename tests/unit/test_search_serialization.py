@@ -54,6 +54,40 @@ def test_round_trip_through_json():
     assert restored.metadata_providers == {"igdb": "123"}
 
 
+def test_cache_key_scoped_by_limit(monkeypatch):
+    monkeypatch.setenv("ROMMIE_CONFIG_PATH", "/dev/null")
+    from rommie.config import get_settings
+
+    get_settings.cache_clear()
+    try:
+        from rommie.search.cache import SearchCacheManager
+
+        cache = SearchCacheManager()
+        assert cache._make_key("unified", "zelda", "NES", limit=20) != cache._make_key(
+            "unified", "zelda", "NES", limit=50
+        )
+        assert cache._make_key("unified", "zelda", "NES", limit=20) == cache._make_key(
+            "unified", "zelda", "NES", limit=20
+        )
+    finally:
+        get_settings.cache_clear()
+
+
+async def test_provider_failure_recorded_not_swallowed(monkeypatch):
+    from types import SimpleNamespace
+
+    from rommie.search.unified import UnifiedSearch
+
+    async def _boom(*args, **kwargs):
+        raise RuntimeError("provider down")
+
+    unified = UnifiedSearch()
+    unified.playmatch = SimpleNamespace(search=_boom)  # type: ignore[assignment]
+    results = await unified.search_by_name("zelda")
+    assert results == []
+    assert any("playmatch" in err for err in unified.last_errors)
+
+
 def test_from_dict_tolerates_missing_optional_fields():
     restored = search_result_from_dict(
         {

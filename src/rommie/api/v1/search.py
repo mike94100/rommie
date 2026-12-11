@@ -38,9 +38,10 @@ async def search_games(
     # Initialize unified search
     unified_search = UnifiedSearch()
 
+    fetch_limit = limit + offset
     try:
-        # Try cache first
-        cached_results = await cache.get("unified", q, console)
+        # Try cache first (keyed by fetch size: pages slice one cached fetch)
+        cached_results = await cache.get("unified", q, console, limit=fetch_limit)
         if cached_results:
             results = [search_result_from_dict(r) for r in cached_results]
         else:
@@ -48,11 +49,19 @@ async def search_games(
             results = await unified_search.search_unified(
                 name=q,
                 console=console,
-                limit=limit + offset,  # Get extra for pagination
+                limit=fetch_limit,
             )
 
-            # Cache results
-            await cache.set("unified", q, [search_result_to_dict(r) for r in results], console)
+            # Cache results — but never cache a total provider failure as an
+            # empty result set (that would hide outages for the whole TTL).
+            if results or not unified_search.last_errors:
+                await cache.set(
+                    "unified",
+                    q,
+                    [search_result_to_dict(r) for r in results],
+                    console,
+                    limit=fetch_limit,
+                )
 
         # Apply pagination
         total = len(results)
