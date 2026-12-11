@@ -1,5 +1,6 @@
 """Authentication API endpoints."""
 
+import hmac
 import secrets
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -38,28 +39,30 @@ async def login(request: Request) -> LoginResponse | RedirectResponse:
 
     oidc = OIDCClient(settings)
 
-    # Generate PKCE parameters
+    # Generate PKCE parameters (verifier stays server-side in the session;
+    # it is never returned to the client)
     code_verifier = secrets.token_urlsafe(32)
     code_challenge = oidc.generate_code_challenge(code_verifier)
     state = secrets.token_urlsafe(32)
+    nonce = secrets.token_urlsafe(32)
 
-    # Store PKCE params in session (simplified - use Redis in production)
     request.session["pkce"] = {
         "code_verifier": code_verifier,
         "code_challenge": code_challenge,
         "state": state,
+        "nonce": nonce,
     }
 
     # Build authorization URL
-    auth_url = oidc.build_authorization_url(
+    auth_url = await oidc.build_authorization_url(
         code_challenge=code_challenge,
         state=state,
+        nonce=nonce,
     )
 
     return LoginResponse(
         authorization_url=auth_url,
         state=state,
-        code_verifier=code_verifier,
     )
 
 
@@ -87,9 +90,9 @@ async def callback(
     if not code or not state:
         raise HTTPException(status_code=400, detail="Missing code or state")
 
-    # Verify state
+    # Verify state (constant-time)
     stored_pkce = request.session.get("pkce")
-    if not stored_pkce or stored_pkce.get("state") != state:
+    if not stored_pkce or not hmac.compare_digest(str(stored_pkce.get("state", "")), state):
         raise HTTPException(status_code=400, detail="Invalid state parameter")
 
     code_verifier = stored_pkce["code_verifier"]
@@ -98,11 +101,26 @@ async def callback(
     oidc = OIDCClient(settings)
     token_data = await oidc.exchange_code_for_tokens(code, code_verifier)
 
+    # Validate the signed ID token when the provider returned one, and
+    # cross-check its subject against userinfo before trusting either.
+    id_claims: dict | None = None
+    if token_data.get("id_token"):
+        try:
+            id_claims = await oidc.validate_id_token(
+                token_data["id_token"],
+                expected_nonce=stored_pkce.get("nonce"),
+            )
+        except Exception as e:
+            raise HTTPException(status_code=401, detail="Invalid ID token") from e
+
     # Get user info
     user_info = await oidc.get_user_info(token_data["access_token"])
 
-    # Determine role from groups
-    groups = user_info.get("groups", [])
+    if id_claims is not None and id_claims.get("sub") != user_info.get("sub"):
+        raise HTTPException(status_code=401, detail="ID token subject mismatch")
+
+    # Determine role from groups (userinfo first, ID token as fallback)
+    groups = user_info.get("groups") or (id_claims or {}).get("groups", [])
     admin_groups = settings.auth.oidc.admin_groups
     user_groups = settings.auth.oidc.user_groups
     is_admin = any(g in admin_groups for g in groups)

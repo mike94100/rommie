@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import secrets
+import time
 from typing import Any, cast
 from urllib.parse import urlencode
 
@@ -10,6 +11,33 @@ import httpx
 from authlib.jose import JsonWebKey, jwt
 
 from rommie.config import Settings, get_settings
+
+
+def _check_id_token_claims(
+    claims: dict[str, Any],
+    *,
+    issuer: str,
+    client_id: str,
+    expected_nonce: str | None = None,
+    now: int | None = None,
+) -> None:
+    """Validate standard ID-token claims (signature is checked by jwt.decode)."""
+    if claims.get("iss") != issuer:
+        raise ValueError("Invalid issuer")
+
+    aud = claims.get("aud")
+    audiences = [aud] if isinstance(aud, str) else list(aud or [])
+    if client_id not in audiences:
+        raise ValueError("Invalid audience")
+
+    exp = claims.get("exp")
+    if exp is not None:
+        current = now if now is not None else int(time.time())
+        if int(exp) <= current:
+            raise ValueError("ID token expired")
+
+    if expected_nonce is not None and claims.get("nonce") != expected_nonce:
+        raise ValueError("Invalid nonce")
 
 
 class OIDCClient:
@@ -48,7 +76,7 @@ class OIDCClient:
     async def get_discovery_document(self) -> dict:
         """Get OIDC discovery document."""
         if self._discovery_cache is None:
-            async with httpx.AsyncClient() as client:
+            async with httpx.AsyncClient(timeout=30.0) as client:
                 response = await client.get(
                     f"{self.issuer.rstrip('/')}/.well-known/openid-configuration"
                 )
@@ -64,7 +92,7 @@ class OIDCClient:
             if not jwks_uri:
                 raise ValueError("No JWKS URI in discovery document")
 
-            async with httpx.AsyncClient() as client:
+            async with httpx.AsyncClient(timeout=30.0) as client:
                 response = await client.get(jwks_uri)
                 response.raise_for_status()
                 self._jwks_cache = response.json()
@@ -79,13 +107,14 @@ class OIDCClient:
         digest = hashlib.sha256(code_verifier.encode()).digest()
         return base64.urlsafe_b64encode(digest).decode().rstrip("=")
 
-    def build_authorization_url(
+    async def build_authorization_url(
         self,
         code_challenge: str,
         state: str,
+        nonce: str | None = None,
     ) -> str:
-        """Build OIDC authorization URL."""
-        discovery = self.get_discovery_document_sync()
+        """Build OIDC authorization URL (async discovery — never block the loop)."""
+        discovery = await self.get_discovery_document()
         auth_endpoint = discovery.get("authorization_endpoint")
         if not auth_endpoint:
             raise ValueError("No authorization endpoint in discovery document")
@@ -99,19 +128,10 @@ class OIDCClient:
             "code_challenge": code_challenge,
             "code_challenge_method": "S256",
         }
+        if nonce:
+            params["nonce"] = nonce
 
         return f"{auth_endpoint}?{urlencode(params)}"
-
-    def get_discovery_document_sync(self) -> dict:
-        """Get discovery document synchronously (for building URL)."""
-        import httpx
-
-        response = httpx.get(
-            f"{self.issuer.rstrip('/')}/.well-known/openid-configuration",
-            timeout=10.0,
-        )
-        response.raise_for_status()
-        return cast("dict[str, Any]", response.json())
 
     async def exchange_code_for_tokens(
         self,
@@ -133,7 +153,7 @@ class OIDCClient:
             "code_verifier": code_verifier,
         }
 
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(timeout=30.0) as client:
             response = await client.post(token_endpoint, data=data)
             response.raise_for_status()
             return cast("dict[str, Any]", response.json())
@@ -145,7 +165,7 @@ class OIDCClient:
         if not userinfo_endpoint:
             raise ValueError("No userinfo endpoint in discovery document")
 
-        async with httpx.AsyncClient() as client:
+        async with httpx.AsyncClient(timeout=30.0) as client:
             response = await client.get(
                 userinfo_endpoint,
                 headers={"Authorization": f"Bearer {access_token}"},
@@ -153,18 +173,21 @@ class OIDCClient:
             response.raise_for_status()
             return cast("dict[str, Any]", response.json())
 
-    async def validate_id_token(self, id_token: str) -> dict[str, Any]:
-        """Validate ID token."""
+    async def validate_id_token(
+        self, id_token: str, expected_nonce: str | None = None
+    ) -> dict[str, Any]:
+        """Validate ID token signature (via JWKS) and standard claims."""
         jwks = await self.get_jwks()
         key = JsonWebKey.import_key_set(jwks)
 
-        claims = jwt.decode(id_token, key)
-        claims.validate()
+        claims = jwt.decode(id_token, key)  # signature/header verification
+        claims.validate()  # authlib exp/nbf/iat sanity
 
-        # Verify issuer and audience
-        if claims.get("iss") != self.issuer:
-            raise ValueError("Invalid issuer")
-        if claims.get("aud") != self.client_id:
-            raise ValueError("Invalid audience")
-
-        return dict(claims)
+        result = dict(claims)
+        _check_id_token_claims(
+            result,
+            issuer=self.issuer,
+            client_id=self.client_id,
+            expected_nonce=expected_nonce,
+        )
+        return result

@@ -12,7 +12,7 @@ class LoginResponse(BaseModel):
 
     authorization_url: str
     state: str
-    code_verifier: str  # For PKCE, returned to client for callback
+    # NOTE: no code_verifier — PKCE verifier stays server-side in the session.
 
 
 class CallbackRequest(BaseModel):
