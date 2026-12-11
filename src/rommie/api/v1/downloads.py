@@ -1,17 +1,26 @@
 """Download Job API endpoints."""
 
+import asyncio
+import json
+import time
+from collections.abc import AsyncIterator
+from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette import EventSourceResponse
 
 from rommie.auth.middleware import require_admin
-from rommie.database import get_db_session
-from rommie.downloads.progress import get_progress_tracker
+from rommie.config import get_settings
+from rommie.database import db, get_db_session
 from rommie.models.download import DownloadJob
 from rommie.schemas.downloads import DownloadJobResponse
+
+_POLL_INTERVAL_SECONDS = 1.0
+_HEARTBEAT_INTERVAL_SECONDS = 15.0
+_TERMINAL_STATUSES = ("COMPLETED", "FAILED")
 
 router = APIRouter(prefix="/downloads", tags=["Downloads"])
 
@@ -58,23 +67,62 @@ async def get_download(
 @router.get("/{job_id}/progress", summary="Get download progress (SSE)")
 async def download_progress(
     job_id: UUID,
+    request: Request,
     user_data: tuple = Depends(require_admin),
     session: AsyncSession = Depends(get_db_session),
 ) -> EventSourceResponse:
-    """Get real-time download progress via Server-Sent Events."""
-    from sqlalchemy import select
+    """Get real-time download progress via Server-Sent Events.
 
-    from rommie.models.download import DownloadJob
-
-    # Verify job exists and user has access
+    Progress is polled from the DownloadJob row (written by the Celery
+    worker process) rather than the in-process ProgressTracker, whose
+    subscribers only ever see their own process's updates. The stream
+    emits the current state immediately, closes on a terminal status or
+    client disconnect, and sends heartbeat comments while unchanged.
+    """
     result = await session.execute(select(DownloadJob).where(DownloadJob.id == job_id))
     job = result.scalar_one_or_none()
 
     if not job:
         raise HTTPException(status_code=404, detail="Download job not found")
 
-    tracker = get_progress_tracker()
+    max_duration = get_settings().downloads.timeout_seconds + 300
 
-    # ProgressTracker.sse_stream handles subscribe/unsubscribe and stops on a
-    # terminal status; it yields pre-formatted ``data:`` SSE payloads.
-    return EventSourceResponse(tracker.sse_stream(job_id))
+    async def event_generator() -> AsyncIterator[dict[str, Any]]:
+        last_payload: str | None = None
+        started_at = time.monotonic()
+        last_heartbeat = started_at
+
+        while time.monotonic() - started_at < max_duration:
+            if await request.is_disconnected():
+                break
+
+            async with db.session() as poll_session:
+                current = await poll_session.get(DownloadJob, job_id)
+                if current is None:
+                    return
+                payload = {
+                    "job_id": str(current.id),
+                    "progress": current.progress,
+                    "status": current.status,
+                    "bytes_downloaded": current.bytes_downloaded,
+                    "total_bytes": current.total_bytes,
+                    "speed_bps": None,
+                    "eta_seconds": None,
+                }
+                terminal = current.status in _TERMINAL_STATUSES
+
+            encoded = json.dumps(payload)
+            if encoded != last_payload:
+                yield {"event": "progress", "data": encoded}
+                last_payload = encoded
+                last_heartbeat = time.monotonic()
+            elif time.monotonic() - last_heartbeat >= _HEARTBEAT_INTERVAL_SECONDS:
+                yield {"event": "heartbeat", "data": "ping"}
+                last_heartbeat = time.monotonic()
+
+            if terminal:
+                break
+
+            await asyncio.sleep(_POLL_INTERVAL_SECONDS)
+
+    return EventSourceResponse(event_generator())

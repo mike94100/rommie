@@ -92,3 +92,45 @@ async def test_request_lifecycle(app_client):
     assert job_list[0]["request_id"] == request_body["id"]
     assert job_list[0]["status"] == "FAILED"
     assert job_list[0]["error_message"]
+
+
+async def test_progress_sse_terminates_on_terminal_job(app_client):
+    import asyncio
+    from uuid import UUID
+
+    created = await app_client.post(
+        "/api/requests",
+        json={"game_name": "Sonic", "game_console": "MD", "game_hashes": {"md5": "abc"}},
+    )
+    assert created.status_code == 201
+    await app_client.patch(f"/api/requests/{created.json()['id']}", json={"status": "APPROVED"})
+    jobs = await app_client.get("/api/downloads")
+    job_id = jobs.json()[0]["id"]
+
+    async def read_stream() -> str:
+        chunks: list[str] = []
+        async with app_client.stream("GET", f"/api/downloads/{job_id}/progress") as resp:
+            assert resp.status_code == 200
+            async for chunk in resp.aiter_text():
+                chunks.append(chunk)
+        return "".join(chunks)
+
+    # FAILED job (no source configured): stream must emit then terminate.
+    body = await asyncio.wait_for(read_stream(), timeout=15)
+    assert '"FAILED"' in body
+
+    # Late subscriber to an already-COMPLETED job: emit final state, then end
+    # (regression: in-process tracker hung forever here).
+    from rommie.database import db
+    from rommie.models.download import DownloadJob
+
+    async with db.session() as session:
+        job = await session.get(DownloadJob, UUID(job_id))
+        assert job is not None
+        job.status = "COMPLETED"
+        job.progress = 100
+        await session.commit()
+
+    body = await asyncio.wait_for(read_stream(), timeout=15)
+    assert '"COMPLETED"' in body
+    assert '"progress": 100' in body
