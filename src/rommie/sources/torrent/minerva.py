@@ -1,6 +1,7 @@
 """Minerva-archive.com torrent source."""
 
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from types import TracebackType
 from typing import Any
 
@@ -10,6 +11,29 @@ from rommie.models.download import DownloadSource as DownloadSourceModel
 from rommie.schemas.sources import SourceTestResponse
 from rommie.sources.registry import SearchResult, TorrentSource
 from rommie.sources.torrent.qbittorrent import QBittorrentClient, TorrentInfo, TorrentState
+from rommie.utils.paths import validate_path
+
+_ROM_EXTENSIONS = (
+    ".zip",
+    ".7z",
+    ".rar",
+    ".iso",
+    ".bin",
+    ".cue",
+    ".nes",
+    ".sfc",
+    ".n64",
+    ".gba",
+    ".gbc",
+    ".gb",
+    ".z64",
+    ".v64",
+    ".md",
+    ".smd",
+    ".gen",
+    ".chd",
+    ".img",
+)
 
 
 class MinervaSource(TorrentSource):
@@ -110,13 +134,15 @@ class MinervaSource(TorrentSource):
         await asyncio.sleep(2)
 
         torrents = await self.qbittorrent.get_torrents(category=self.category)
+        # Exact-name match first, then containment. Never fall back to an
+        # unrelated torrent in the category — a wrong hash downloads the
+        # wrong game under concurrency.
+        for torrent in torrents:
+            if torrent.name.lower() == game_name.lower():
+                return torrent.hash
         for torrent in torrents:
             if game_name.lower() in torrent.name.lower():
                 return torrent.hash
-
-        # If not found, return the first torrent in category
-        if torrents:
-            return torrents[0].hash
 
         raise Exception("Torrent not found in qBittorrent after adding")
 
@@ -140,62 +166,42 @@ class MinervaSource(TorrentSource):
             if progress_callback:
                 await progress_callback(torrent)
 
-            if torrent.state == TorrentState.COMPLETED:
+            # No "completed" wire state exists: finished = progress 1.0
+            # (state will be an UP-family/checkingUP value).
+            if torrent.is_complete:
                 return torrent.save_path
 
-            if torrent.state == TorrentState.ERROR:
+            if torrent.state in (TorrentState.ERROR, TorrentState.MISSING_FILES):
                 raise Exception(f"Torrent error: {torrent.state}")
 
             await asyncio.sleep(10)  # Check every 10 seconds
 
     def _get_completed_file_path(self, torrent: TorrentInfo) -> str:
-        """Get the path to completed torrent files."""
-        # qBittorrent saves files in save_path/torrent_name/
-        # or save_path/ for single file torrents
-        import os
+        """Get the path to the completed ROM file for a torrent.
 
-        save_path = torrent.save_path
-        torrent_name = torrent.name
+        Multi-file torrents save under ``save_path/torrent_name/``: pick the
+        largest recognised ROM file inside. The result is validated to stay
+        within the torrent save path before any verification/placement.
+        """
+        save_base = Path(torrent.save_path)
+        full_path = save_base / torrent.name
 
-        # Check if it's a directory
-        full_path = os.path.join(save_path, torrent_name)
-        if os.path.isdir(full_path):
-            # Find the actual ROM file inside
-            for root, _dirs, files in os.walk(full_path):
-                for file in files:
-                    if file.lower().endswith(
-                        (
-                            ".zip",
-                            ".7z",
-                            ".rar",
-                            ".iso",
-                            ".bin",
-                            ".cue",
-                            ".nes",
-                            ".sfc",
-                            ".n64",
-                            ".gba",
-                            ".gbc",
-                            ".gb",
-                            ".z64",
-                            ".v64",
-                            ".md",
-                            ".smd",
-                            ".gen",
-                            ".iso",
-                            ".chd",
-                            ".cue",
-                            ".img",
-                        )
-                    ):
-                        return os.path.join(root, file)
-        else:
-            # Single file
-            if os.path.isfile(full_path):
-                return full_path
+        candidate: Path | None = None
+        if full_path.is_dir():
+            matches = [
+                path
+                for path in full_path.rglob("*")
+                if path.is_file() and path.suffix.lower() in _ROM_EXTENSIONS
+            ]
+            if matches:
+                candidate = max(matches, key=lambda p: p.stat().st_size)
+        elif full_path.is_file():
+            candidate = full_path
 
-        # Fallback: return the torrent path
-        return full_path
+        if candidate is None:
+            candidate = full_path
+
+        return str(validate_path(candidate, allowed_bases=[save_base]))
 
     async def test_connectivity(self) -> SourceTestResponse:
         """Test Minerva and qBittorrent connectivity."""
