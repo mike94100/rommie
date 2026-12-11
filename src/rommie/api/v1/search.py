@@ -5,7 +5,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from rommie.auth.middleware import optional_auth, require_auth
+from rommie.auth.middleware import require_admin, require_auth
 from rommie.config import get_settings
 from rommie.database import get_db_session
 from rommie.schemas.search import SearchResponse
@@ -26,7 +26,7 @@ async def search_games(
     console: str | None = Query(None, description="Filter by console/platform"),
     limit: int = Query(20, ge=1, le=100, description="Maximum results"),
     offset: int = Query(0, ge=0, description="Offset for pagination"),
-    user_data: tuple = Depends(optional_auth),
+    user_data: tuple = Depends(require_auth),
     session: AsyncSession = Depends(get_db_session),
 ) -> SearchResponse:
     """Search for games across RomM library and external APIs (Playmatch, Hasheous)."""
@@ -73,7 +73,7 @@ async def search_games(
 
 @router.get("/providers", summary="Get available search providers")
 async def get_search_providers(
-    user_data: tuple = Depends(optional_auth),
+    user_data: tuple = Depends(require_auth),
 ) -> dict[str, Any]:
     """Get list of configured search providers."""
     settings = get_settings()
@@ -103,7 +103,7 @@ async def get_search_providers(
 
 @router.get("/cache/stats", summary="Get search cache statistics")
 async def get_cache_stats(
-    user_data: tuple = Depends(require_auth),
+    user_data: tuple = Depends(require_admin),
 ) -> dict[str, Any]:
     """Get search cache statistics (admin only)."""
     cache = SearchCacheManager()
@@ -117,7 +117,7 @@ async def get_cache_stats(
 @router.delete("/cache", summary="Clear search cache")
 async def clear_search_cache(
     source: str | None = Query(None, description="Source to clear (playmatch, hasheous, unified)"),
-    user_data: tuple = Depends(require_auth),
+    user_data: tuple = Depends(require_admin),
 ) -> dict[str, Any]:
     """Clear search cache (admin only)."""
     cache = SearchCacheManager()

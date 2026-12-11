@@ -149,3 +149,45 @@ async def test_auth_login_redirects_browsers_to_spa_login(app_client):
         "/auth/login", headers={"Accept": "application/json"}, follow_redirects=False
     )
     assert api_resp.status_code == 400
+
+
+async def test_public_surface_requires_auth(app_client):
+    from rommie.database import db
+    from rommie.models.romm_game import RomMGame
+
+    async with db.session() as session:
+        session.add(
+            RomMGame(
+                id="game-art",
+                name="Art Game",
+                console="NES",
+                file_size=1,
+                file_path="art.nes",
+                media=[{"type": "cover", "url": "http://127.0.0.1:9/cover.png"}],
+            )
+        )
+        await session.commit()
+
+    wrong = {"Authorization": "Bearer wrong-key"}
+    for path in (
+        "/api/games/game-art",
+        "/api/games/game-art/art",
+        "/api/search?q=test",
+        "/api/search/providers",
+        "/api/metrics",
+    ):
+        resp = await app_client.get(path, headers=wrong)
+        assert resp.status_code == 401, path
+
+    # Authenticated metrics scrape works (admin in single mode).
+    metrics = await app_client.get("/api/metrics")
+    assert metrics.status_code == 200
+    assert "python_info" in metrics.text or "# HELP" in metrics.text
+
+    # Authenticated search works (providers unconfigured in test env).
+    search = await app_client.get("/api/search?q=test")
+    assert search.status_code == 200
+
+    # Art proxy refuses loopback targets even for authenticated users.
+    art = await app_client.get("/api/games/game-art/art")
+    assert art.status_code == 502
