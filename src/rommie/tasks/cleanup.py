@@ -9,7 +9,6 @@ from sqlalchemy import CursorResult, delete
 from rommie.auth.session import cleanup_expired_sessions
 from rommie.celery_app import celery_app
 from rommie.database import db
-from rommie.models.search_cache import SearchCache
 from rommie.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -43,31 +42,25 @@ def cleanup_expired_search_cache_task() -> dict:
 
 
 async def _cleanup_expired_search_cache_async() -> dict:
-    db.initialize()
+    """Delete Valkey cache keys without a TTL (legacy keys).
 
-    async with db.session() as session:
-        # Clean PostgreSQL
-        result = cast(
-            CursorResult[Any],
-            await session.execute(
-                delete(SearchCache).where(SearchCache.expires_at < datetime.now(UTC))
-            ),
-        )
-        pg_count = int(result.rowcount or 0)
-        await session.commit()
+    Current keys are written with setex (TTL) and expire on their own; this
+    sweep only removes keys that would otherwise live forever.
+    """
+    from rommie.search.cache import SearchCacheManager
 
-        # Clean Valkey (via SearchCacheManager)
-        from rommie.search.cache import SearchCacheManager
+    cache = SearchCacheManager()
+    deleted = 0
+    try:
+        async for key in cache.client.scan_iter(match=f"{cache.key_prefix}*"):
+            if await cache.client.ttl(key) == -1:
+                await cache.client.delete(key)
+                deleted += 1
+    finally:
+        await cache.close()
 
-        valkey_cache = SearchCacheManager()
-        valkey_count = 0
-        # Note: Valkey cleanup would need a SCAN + DEL pattern
-        # This is a simplified version
-
-        await valkey_cache.close()
-
-        logger.info("Expired search cache cleaned up", pg_count=pg_count, valkey_count=valkey_count)
-        return {"postgres_cleaned": pg_count, "valkey_cleaned": valkey_count}
+    logger.info("Expired search cache cleaned up", valkey_cleaned=deleted)
+    return {"valkey_cleaned": deleted}
 
 
 @celery_app.task

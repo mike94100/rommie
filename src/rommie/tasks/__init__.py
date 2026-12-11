@@ -1,5 +1,6 @@
 """Celery tasks package."""
 
+from rommie.tasks.backup import pg_backup_task
 from rommie.tasks.cleanup import (
     cleanup_expired_search_cache_task,
     cleanup_expired_sessions_task,
@@ -24,4 +25,5 @@ __all__ = [
     "send_notification_task",
     "cleanup_expired_sessions_task",
     "cleanup_expired_search_cache_task",
+    "pg_backup_task",
 ]

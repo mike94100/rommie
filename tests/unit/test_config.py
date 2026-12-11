@@ -61,5 +61,18 @@ def test_settings_from_env(monkeypatch):
     assert settings.database.url == "sqlite+aiosqlite:///:memory:"
 
 
+def test_explicit_missing_config_path_fails_fast(monkeypatch, tmp_path):
+    """ROMMIE_CONFIG_PATH set-but-missing must raise, not silently fall back."""
+    from rommie.config import get_settings
+
+    monkeypatch.setenv("ROMMIE_CONFIG_PATH", str(tmp_path / "missing.toml"))
+    get_settings.cache_clear()
+    try:
+        with pytest.raises(FileNotFoundError, match="ROMMIE_CONFIG_PATH"):
+            get_settings()
+    finally:
+        get_settings.cache_clear()
+
+
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

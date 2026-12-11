@@ -96,6 +96,17 @@ def _build_beat_schedule() -> dict[str, Any]:
         },
     }
 
+    # Database backup (see [backup] config; skipped entirely when disabled)
+    if settings.backup.enabled:
+        try:
+            backup_schedule: Any = _crontab_from_expression(settings.backup.cron)
+        except ValueError:
+            backup_schedule = crontab(hour=1, minute=0)
+        schedule["db-backup"] = {
+            "task": "rommie.tasks.backup.pg_backup_task",
+            "schedule": backup_schedule,
+        }
+
     for name, entry in settings.celery.beat_schedule.items():
         if not isinstance(entry, dict) or "task" not in entry:
             continue
@@ -136,6 +147,7 @@ celery_app.conf.update(
         "rommie.tasks.source_health.*": {"queue": "source_health"},
         "rommie.tasks.notifications.*": {"queue": "notifications"},
         "rommie.tasks.cleanup.*": {"queue": "cleanup"},
+        "rommie.tasks.backup.*": {"queue": "cleanup"},
     },
     # Worker configuration
     worker_log_format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -152,6 +164,7 @@ celery_app.autodiscover_tasks(
         "rommie.tasks.source_health",
         "rommie.tasks.notifications",
         "rommie.tasks.cleanup",
+        "rommie.tasks.backup",
     ]
 )
 

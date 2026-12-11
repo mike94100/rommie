@@ -145,6 +145,15 @@ class DATNamingConfig(BaseModel):
     console_overrides: dict[str, str] = Field(default_factory=dict)
 
 
+class BackupConfig(BaseModel):
+    """Scheduled pg_dump backups to a bind-mounted directory."""
+
+    enabled: bool = True
+    cron: str = "0 1 * * *"  # daily at 01:00 (minute hour dom month dow)
+    keep: int = 7  # newest N dumps retained
+    directory: str = "/backups"  # container path (compose bind-mounts ./backups)
+
+
 def _field_annotation(path: list[str]) -> Any:
     """Return the pydantic field annotation for a nested Settings path, or None."""
     model: type[BaseModel] | None = Settings
@@ -257,6 +266,7 @@ class Settings(BaseSettings):
     celery: CeleryConfig = Field(default_factory=CeleryConfig)
     apprise: AppriseConfig = Field(default_factory=AppriseConfig)
     dat_naming: DATNamingConfig = Field(default_factory=DATNamingConfig)
+    backup: BackupConfig = Field(default_factory=BackupConfig)
 
     # Internal: path to config file
     _config_path: Path | None = None
@@ -321,8 +331,12 @@ def get_settings() -> Settings:
 
     if config_path_env:
         config_path = Path(config_path_env)
-        if config_path.exists():
-            return Settings.from_toml(config_path)
+        if not config_path.exists():
+            raise FileNotFoundError(
+                f"ROMMIE_CONFIG_PATH is set but does not exist: {config_path} "
+                "(refusing to silently fall back to default locations)"
+            )
+        return Settings.from_toml(config_path)
 
     # Check default locations
     default_paths = [

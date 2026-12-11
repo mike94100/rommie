@@ -97,6 +97,13 @@ urls = []
 # request_approved = ["discord://..."]
 # download_completed = ["mailto://..."]
 
+[backup]
+# Scheduled pg_dump backups (written to the ./backups bind mount)
+enabled = true
+cron = "0 1 * * *"  # daily at 01:00
+keep = 7            # newest N dumps retained
+directory = "/backups"
+
 [dat_naming]
 enabled = true
 default_source = "no-intro"  # no-intro | redump | tosec
