@@ -7,6 +7,12 @@ test('landing page renders', async ({ page }) => {
   await expect(page.getByRole('heading', { name: /Game ROMs/ })).toBeVisible()
 })
 
+test('login page renders at /login', async ({ page }) => {
+  await page.goto('/login')
+
+  await expect(page.getByRole('heading', { name: 'Sign In' })).toBeVisible()
+})
+
 test('health endpoint responds', async ({ request }) => {
   const response = await request.get('/api/health')
 

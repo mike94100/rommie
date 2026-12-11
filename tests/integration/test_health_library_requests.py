@@ -134,3 +134,18 @@ async def test_progress_sse_terminates_on_terminal_job(app_client):
     body = await asyncio.wait_for(read_stream(), timeout=15)
     assert '"COMPLETED"' in body
     assert '"progress": 100' in body
+
+
+async def test_auth_login_redirects_browsers_to_spa_login(app_client):
+    # Direct browser navigation (Accept: text/html) -> SPA /login, not JSON.
+    resp = await app_client.get(
+        "/auth/login", headers={"Accept": "text/html"}, follow_redirects=False
+    )
+    assert resp.status_code in (302, 307)
+    assert resp.headers["location"] == "/login"
+
+    # API callers still get backend behavior (single-mode test env -> 400).
+    api_resp = await app_client.get(
+        "/auth/login", headers={"Accept": "application/json"}, follow_redirects=False
+    )
+    assert api_resp.status_code == 400

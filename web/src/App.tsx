@@ -24,7 +24,7 @@ function PrivateRoute({ children, adminOnly = false }: { children: React.ReactNo
   }
   
   if (!user) {
-    return <Navigate to="/auth/login" replace />
+    return <Navigate to="/login" replace />
   }
   
   if (adminOnly && user.role !== 'admin') {
@@ -62,7 +62,8 @@ function App() {
       <Route path="/settings" element={
         <PrivateRoute adminOnly><SettingsPage /></PrivateRoute>
       } />
-      <Route path="/auth/login" element={<LoginPage />} />
+      {/* SPA login lives at /login; /auth/* is the backend API namespace. */}
+      <Route path="/login" element={<LoginPage />} />
       {/* No SPA /auth/callback route: the OIDC redirect_uri points at the
           backend GET /auth/callback, which completes login server-side and
           redirects back to "/". A frontend route here would shadow it. */}
