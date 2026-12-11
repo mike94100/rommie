@@ -16,7 +16,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-rommie}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     volumes:
-      - ./data/postgres:/var/lib/postgresql/data
+      - db:/var/lib/postgresql/data
     networks:
       - rommie-network
     healthcheck:
@@ -48,7 +48,7 @@ services:
       --save 300 10
       --save 60 10000
     volumes:
-      - ./data/valkey:/data
+      - cache:/data
     networks:
       - rommie-network
     healthcheck:
@@ -98,11 +98,38 @@ services:
       - ROMMIE_AUTH__OIDC__PROVIDER=${OIDC_PROVIDER:-pocketid}
       - ROMMIE_AUTH__SESSION__SECRET=${SESSION_SECRET}
       - ROMMIE_DOWNLOADS__MAX_CONCURRENT=${DOWNLOAD_CONCURRENCY:-1}
+      # Extended settings surface (short host names -> ROMMIE_* inside the
+      # container; see .env.example). Unset values fall back to app defaults.
+      - ROMMIE_APP__BASE_URL=${APP_BASE_URL:-http://localhost:8000}
+      - ROMMIE_AUTH__OIDC__SCOPES=${OIDC_SCOPES:-openid,profile,email,groups}
+      - ROMMIE_AUTH__OIDC__ADMIN_GROUPS=${OIDC_ADMIN_GROUPS:-rommie-admins,administrators}
+      - ROMMIE_AUTH__OIDC__USER_GROUPS=${OIDC_USER_GROUPS:-rommie-users,users}
+      - ROMMIE_AUTH__OIDC__REDIRECT_URI=${OIDC_REDIRECT_URI:-}
+      - ROMMIE_AUTH__SESSION__TTL_DAYS=${SESSION_TTL_DAYS:-30}
+      - ROMMIE_SEARCH__PLAYMATCH_API_KEY=${PLAYMATCH_API_KEY:-}
+      - ROMMIE_SEARCH__PLAYMATCH_API_URL=${PLAYMATCH_API_URL:-https://api.playmatch.io/v1}
+      - ROMMIE_SEARCH__HASHEOUS_API_KEY=${HASHEOUS_API_KEY:-}
+      - ROMMIE_SEARCH__HASHEOUS_API_URL=${HASHEOUS_API_URL:-https://api.hasheous.com/v1}
+      - ROMMIE_SEARCH__CACHE_TTL_DAYS=${SEARCH_CACHE_TTL_DAYS:-30}
+      - ROMMIE_APPRISE__URLS=${APPRISE_URLS:-}
+      - ROMMIE_SOURCES__LOLROMS__BASE_URL=${LOLROMS_BASE_URL:-https://lolroms.com}
+      - ROMMIE_SOURCES__LOLROMS__RATE_LIMIT=${LOLROMS_RATE_LIMIT:-0.5}
+      - ROMMIE_SOURCES__MINERVA__BASE_URL=${MINERVA_BASE_URL:-https://minerva-archive.com}
+      - ROMMIE_SOURCES__MINERVA__QBITTORRENT_CATEGORY=${MINERVA_QBITTORRENT_CATEGORY:-rommie}
+      - ROMMIE_SOURCES__MINERVA__QBITTORRENT_SAVE_PATH=${MINERVA_QBITTORRENT_SAVE_PATH:-/downloads/torrents}
+      - ROMMIE_SOURCES__MINERVA__USE_HARDLINKS=${MINERVA_USE_HARDLINKS:-true}
+      - ROMMIE_DOWNLOADS__TIMEOUT_SECONDS=${DOWNLOAD_TIMEOUT_SECONDS:-3600}
+      - ROMMIE_DAT_NAMING__ENABLED=${DAT_NAMING_ENABLED:-true}
+      - ROMMIE_DAT_NAMING__DEFAULT_SOURCE=${DAT_NAMING_DEFAULT_SOURCE:-no-intro}
+      - ROMMIE_BACKUP__ENABLED=${BACKUP_ENABLED:-true}
+      - ROMMIE_BACKUP__CRON=${BACKUP_CRON:-0 1 * * *}
+      - ROMMIE_BACKUP__KEEP=${BACKUP_KEEP:-7}
     volumes:
       - ./config:/config:ro
       - ${ROMM_LIBRARY_PATH:-/mnt/roms}:/roms:rw
       - ./downloads:/downloads
       - ./data:/data
+      - ./backups:/backups
     networks:
       - rommie-network
     depends_on:
@@ -127,3 +154,10 @@ networks:
   rommie-network:
     driver: bridge
     name: rommie-network
+
+# Project-prefixed by Compose (<project>_db / <project>_cache).
+# Postgres (db) is the system of record; Valkey (cache) is cache/broker —
+# persisted via AOF+save for warm restarts, but always disposable.
+volumes:
+  db:
+  cache:

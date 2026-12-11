@@ -44,6 +44,11 @@ COPY web/ ./
 RUN pnpm run build
 
 # ============================================================
+# Postgres client stage (pg_dump binary for scheduled backups)
+# ============================================================
+FROM docker.io/library/postgres:18 AS pg-client
+
+# ============================================================
 # Runtime Stage
 # ============================================================
 FROM python:3.12-slim AS runtime
@@ -65,6 +70,9 @@ WORKDIR /app
 
 # Copy virtual environment from builder
 COPY --from=builder --chown=rommie:rommie /app/.venv /app/.venv
+
+# pg_dump for scheduled backups (glibc binary from the Debian postgres image)
+COPY --from=pg-client /usr/lib/postgresql/18/bin/pg_dump /usr/local/bin/pg_dump
 
 # Copy application code and the built SPA
 COPY --chown=rommie:rommie src/ ./src/
@@ -89,7 +97,6 @@ ENV PATH="/app/.venv/bin:$PATH" \
 # Default environment (overridden by docker-compose)
 ENV ROMMIE_CONFIG_PATH=/config/config.toml \
     ROMMIE_APP__ENV=production \
-    ROMMIE_AUTH__MODE=single \
     ROMMIE_DOWNLOADS__STAGING_PATH=/downloads/staging \
     ROMMIE_ROMM__LIBRARY_PATH=/roms \
     ROMMIE_CELERY__BROKER_URL=redis://valkey:6379/1 \

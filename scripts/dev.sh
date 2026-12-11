@@ -35,10 +35,13 @@ check_requirements() {
         exit 1
     fi
     
-    if [[ ! -f "config.toml" ]]; then
-        log_warn "config.toml not found, copying from example..."
-        cp config.toml.example config.toml
-        log_warn "Please edit config.toml with your settings"
+    # Compose mounts ./config relative to docker/ — the live config must
+    # live at docker/config/config.toml (not repo-root config.toml).
+    mkdir -p docker/config docker/backups
+    if [[ ! -f "docker/config/config.toml" ]]; then
+        log_warn "docker/config/config.toml not found, copying from example..."
+        cp config.toml.example docker/config/config.toml
+        log_warn "Please edit docker/config/config.toml with your settings"
     fi
     
     log_success "Requirements check passed"
