@@ -391,7 +391,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     needs: [lint-and-type, unit-tests, integration-tests]
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     services:
       postgres:
         image: postgres:18-alpine
@@ -471,7 +471,7 @@ jobs:
     name: Release
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    needs: [lint-and-type, unit-tests, integration-tests, frontend-tests, docker-build]
+    needs: [lint-and-type, unit-tests, integration-tests, frontend-tests, e2e-tests, docker-build]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     permissions:
       contents: write
