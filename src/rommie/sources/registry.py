@@ -138,21 +138,24 @@ class SourceRegistry:
         self._initialized = False
 
     async def initialize(self, session: AsyncSession) -> None:
-        """Initialize registry with sources from database."""
-        if self._initialized:
-            return
+        """(Re)load sources from database, replacing the in-memory map.
 
+        Safe to call repeatedly (approval enqueue, source endpoints, health
+        checks): always reflects current DB rows, so source create/update/
+        delete via the API takes effect without a process restart.
+        """
         from sqlalchemy import select
 
-        # Load sources from database
         result = await session.execute(select(DownloadSourceModel))
         source_models = result.scalars().all()
 
+        loaded: dict[str, BaseSource] = {}
         for model in source_models:
             source = self._create_source(model)
             if source:
-                self._sources[model.id] = source
+                loaded[model.id] = source
 
+        self._sources = loaded
         self._initialized = True
 
     def _create_source(self, model: DownloadSourceModel) -> BaseSource | None:

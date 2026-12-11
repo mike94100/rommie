@@ -191,3 +191,42 @@ async def test_public_surface_requires_auth(app_client):
     # Art proxy refuses loopback targets even for authenticated users.
     art = await app_client.get("/api/games/game-art/art")
     assert art.status_code == 502
+
+
+async def test_source_registry_refreshes_and_health_updates(app_client):
+    from rommie.database import db
+    from rommie.models.download import DownloadSource
+    from rommie.sources.registry import SourceRegistry
+    from rommie.tasks.source_health import _check_all_sources_async
+
+    registry = SourceRegistry()
+    async with db.session() as session:
+        await registry.initialize(session)
+        assert registry.get_source("lolroms") is None
+
+        session.add(
+            DownloadSource(
+                id="lolroms",
+                name="LOLROMs",
+                type="http",
+                enabled=True,
+                priority=1,
+                config={"base_url": "http://127.0.0.1:9"},
+            )
+        )
+        await session.commit()
+
+        # Reload must see the new row (previously latched after first init).
+        await registry.initialize(session)
+        assert registry.get_source("lolroms") is not None
+
+    # Bulk health check must run the async impl (not the sync Celery wrapper)
+    # and persist status/last_checked even when the source is unreachable.
+    results = await _check_all_sources_async()
+    assert results["lolroms"]["success"] is False
+
+    async with db.session() as session:
+        row = await session.get(DownloadSource, "lolroms")
+        assert row is not None
+        assert row.last_checked is not None
+        assert row.health_status in ("degraded", "down")

@@ -84,6 +84,16 @@ def _build_beat_schedule() -> dict[str, Any]:
             "task": "rommie.tasks.cleanup.cleanup_expired_search_cache_task",
             "schedule": crontab(hour=4, minute=0),
         },
+        # Old download jobs cleanup - daily at 4:30am
+        "cleanup-old-download-jobs": {
+            "task": "rommie.tasks.cleanup.cleanup_old_download_jobs_task",
+            "schedule": crontab(hour=4, minute=30),
+        },
+        # Old notification logs cleanup - daily at 5am
+        "cleanup-old-notifications": {
+            "task": "rommie.tasks.cleanup.cleanup_old_notifications_task",
+            "schedule": crontab(hour=5, minute=0),
+        },
     }
 
     for name, entry in settings.celery.beat_schedule.items():

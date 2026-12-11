@@ -34,6 +34,31 @@ def test_database_initialize_in_test_env(monkeypatch):
         get_settings.cache_clear()
 
 
+def test_database_initialize_is_idempotent(monkeypatch):
+    """Repeated initialize() (every Celery task calls it) must not leak engines."""
+    import asyncio
+
+    monkeypatch.setenv("ROMMIE_CONFIG_PATH", "/dev/null")
+    monkeypatch.setenv("ROMMIE_APP__ENV", "test")
+    monkeypatch.setenv(
+        "ROMMIE_DATABASE__URL", "postgresql+asyncpg://rommie:pass@localhost:5432/rommie"
+    )
+
+    from rommie.config import get_settings
+    from rommie.database import Database
+
+    get_settings.cache_clear()
+    try:
+        database = Database()
+        database.initialize()
+        first_engine = database.engine
+        database.initialize()
+        assert database.engine is first_engine
+        asyncio.run(database.close())
+    finally:
+        get_settings.cache_clear()
+
+
 def test_download_request_relationships_resolve():
     from rommie.models.download import DownloadRequest
 

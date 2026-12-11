@@ -67,6 +67,13 @@ if [[ -n "${ROMMIE_VALKEY__URL:-}" ]]; then
     wait_for_service "$VALKEY_HOST" "$VALKEY_PORT" "Valkey"
 fi
 
+# An external Valkey is required (compose sidecar). The former embedded
+# valkey-server fallback was removed: the binary is not in the runtime image.
+if [[ -z "${ROMMIE_VALKEY__URL:-}" ]]; then
+    log_error "ROMMIE_VALKEY__URL is not set; an external Valkey instance is required"
+    exit 1
+fi
+
 # Run database migrations
 log_info "Running database migrations..."
 cd /app
@@ -74,8 +81,8 @@ python -m alembic upgrade head
 log_success "Migrations complete"
 
 # Function to handle shutdown (does not exit: the SIGTERM trap wraps it with
-# exit 0, while the main flow below calls it and then propagates uvicorn's
-# exit code).
+# exit 0, while the main flow below calls it after a child exits and then
+# propagates the failure exit code).
 shutdown() {
     log_warn "Stopping services..."
     pkill -P $$ 2>/dev/null || true
@@ -92,16 +99,6 @@ handle_signal() {
 }
 
 trap handle_signal SIGTERM SIGINT
-
-# Start Valkey in background (if not external)
-if [[ -z "${ROMMIE_VALKEY__URL:-}" ]] || [[ "${ROMMIE_VALKEY__URL}" == valkey://localhost* ]]; then
-    log_info "Starting embedded Valkey..."
-    valkey-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru \
-        --save 900 1 --save 300 10 --save 60 10000 &
-    VALKEY_PID=$!
-    sleep 2
-    log_success "Valkey started (PID: $VALKEY_PID)"
-fi
 
 # Start Celery Beat (scheduler)
 log_info "Starting Celery Beat..."
@@ -127,8 +124,8 @@ sleep 3
 
 # Start FastAPI API Server in the background. The shell stays PID 1 so the
 # trap above can forward SIGTERM/SIGINT to ALL children (uvicorn, worker,
-# beat, embedded valkey) for graceful shutdown; `exec` would replace the
-# shell and orphan the Celery processes.
+# beat) for graceful shutdown; `exec` would replace the shell and orphan
+# the Celery processes.
 log_info "Starting FastAPI API Server on port 8000..."
 # NOTE: no --log-config flag: uvicorn's CLI expects a file path there, and
 # passing the literal None crashes it; the default config is fine.
@@ -141,12 +138,17 @@ uvicorn rommie.main:app "${UVICORN_ARGS[@]}" &
 UVICORN_PID=$!
 log_success "FastAPI API Server started (PID: $UVICORN_PID)"
 
-# Main process: wait on the API server. If it exits, shut everything down and
-# propagate its exit code so Docker/Compose sees the failure.
+# Main process: supervise beat + worker + uvicorn. If ANY child exits, stop
+# the rest and propagate a failure exit so Docker/Compose restarts the
+# container instead of leaving a half-dead stack marked healthy. (SIGTERM
+# to PID 1 goes through handle_signal above and exits 0 after shutdown.)
 set +e
-wait "$UVICORN_PID"
-UVICORN_EXIT=$?
+wait -n "$BEAT_PID" "$WORKER_PID" "$UVICORN_PID"
+CHILD_EXIT=$?
 set -e
-log_error "FastAPI API Server exited with code $UVICORN_EXIT, stopping services..."
+if [[ $CHILD_EXIT -eq 0 ]]; then
+    CHILD_EXIT=1
+fi
+log_error "A managed process exited with code $CHILD_EXIT, stopping services..."
 shutdown
-exit "$UVICORN_EXIT"
+exit "$CHILD_EXIT"
