@@ -30,7 +30,14 @@ class Database:
         self._session_factory: async_sessionmaker[AsyncSession] | None = None
 
     def initialize(self) -> None:
-        """Initialize the database engine and session factory."""
+        """Initialize the database engine and session factory (idempotent).
+
+        Called at the top of every Celery task; without the guard each call
+        leaked a new engine/pool in long-lived worker processes.
+        """
+        if self._engine is not None:
+            return
+
         settings = get_settings()
 
         # NullPool (test env) rejects pool_size/max_overflow kwargs, so only
