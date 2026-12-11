@@ -82,10 +82,10 @@ docker compose -f docker/docker-compose.yml up -d
 ## Security considerations
 
 - **Secrets:** never commit or log `config.toml`, `.env*`, API keys, session secrets, OIDC client secrets, qBittorrent passwords, or Apprise URLs (webhook tokens are embedded in them). Edit `config.toml.example`/`.env.example` instead. If a secret was pasted into a prompt/PR, treat it as compromised and rotate.
-- **Auth defaults:** every new endpoint gets `require_auth` or `require_admin` (`src/rommie/auth/middleware.py`) unless it is deliberately public (health, public config/search/game art are the existing public surface). Frontend route guards are UX only — the server enforces. Single-mode compares the API key with `hmac.compare_digest` and fails closed when no key is configured.
+- **Auth defaults:** every new endpoint gets `require_auth` or `require_admin` (`src/rommie/auth/middleware.py`) unless it is deliberately public (only health and public config are unauthenticated; game detail/art and search require auth, metrics/cache-admin require admin). Frontend route guards are UX only — the server enforces. Single-mode compares the API key with `hmac.compare_digest` and fails closed when no key is configured.
 - **Paths:** all filesystem placement (downloads, DAT naming, RomM library) goes through `validate_path` with resolved paths. Never join unsanitised game/user filenames into library paths. `/roms` is mounted **read-write** in prod compose (placement requires it) — protect the host path accordingly.
 - **Integrity before placement:** verify hashes (`downloads/verification.py`) *before* atomic move/hardlink into the library; on mismatch, quarantine/delete staging and surface failure — never place partial/unverified files.
-- **Exposure:** prod disables `/docs` and OpenAPI; `/api/metrics` (Prometheus) is unauthenticated by design — don't expose the port publicly without a reverse proxy providing TLS + auth. CORS is `*` outside production.
+- **Exposure:** prod disables `/docs` and OpenAPI; `/api/metrics` (Prometheus) is admin-authenticated — don't expose the port publicly without a reverse proxy providing TLS + auth. CORS is `*` outside production.
 - Sources stay disabled by default; enabling one is a deliberate config change, not a code default.
 
 ## Configuration gotchas

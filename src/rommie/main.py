@@ -10,9 +10,10 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import structlog
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
+from prometheus_client import CONTENT_TYPE_LATEST, REGISTRY, generate_latest
 from prometheus_fastapi_instrumentator import Instrumentator
 from starlette.middleware.sessions import SessionMiddleware
 
@@ -29,6 +30,7 @@ from rommie.api.v1 import (
 from rommie.api.v1 import (
     requests as requests_router,
 )
+from rommie.auth.middleware import require_admin
 from rommie.config import get_settings
 from rommie.database import db
 from rommie.utils.logging import install_log_buffer
@@ -149,8 +151,12 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
-    # Prometheus metrics
-    Instrumentator().instrument(app).expose(app, endpoint="/api/metrics")
+    # Prometheus metrics (admin-only scrape endpoint — never unauthenticated)
+    Instrumentator().instrument(app)
+
+    @app.get("/api/metrics", include_in_schema=False, dependencies=[Depends(require_admin)])
+    async def metrics() -> Response:
+        return Response(generate_latest(REGISTRY), media_type=CONTENT_TYPE_LATEST)
 
     # Global exception handler
     @app.exception_handler(Exception)

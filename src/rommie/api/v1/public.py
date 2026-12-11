@@ -1,10 +1,20 @@
-"""Public API endpoints (no authentication required)."""
+"""Game/public API endpoints.
+
+Only ``/config/public`` is unauthenticated. Game detail and cover-art
+endpoints require authentication (they expose library file paths/hashes
+and proxy upstream fetches).
+"""
+
+import base64
+import ipaddress
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from rommie.auth.middleware import require_auth
 from rommie.config import get_settings
 from rommie.database import get_db_session
 from rommie.models.romm_game import RomMGame
@@ -14,6 +24,41 @@ from rommie.schemas.public import (
 )
 
 router = APIRouter(tags=["Public"])
+
+_ALLOWED_IMAGE_CONTENT_TYPES = {
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "image/gif",
+    "image/avif",
+}
+_MAX_ART_BYTES = 10 * 1024 * 1024
+
+
+def _is_safe_art_url(url: str) -> bool:
+    """Allow http(s) art URLs, blocking loopback/link-local literal hosts.
+
+    Private-LAN hosts stay allowed (self-hosted RomM commonly serves media
+    from a LAN address); combined with require_auth, an allowlisted image
+    content-type, and a size cap, the residual DNS-based SSRF surface is
+    limited to authenticated users.
+    """
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False
+    host = parsed.hostname.lower()
+    if host in ("localhost",) or host.endswith(".local"):
+        return False
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return True  # hostname — see docstring
+    return not (ip.is_loopback or ip.is_link_local or ip.is_unspecified)
+
+
+def _allowed_image_content_type(value: str | None) -> str | None:
+    content_type = (value or "").split(";")[0].strip().lower()
+    return content_type if content_type in _ALLOWED_IMAGE_CONTENT_TYPES else None
 
 
 @router.get("/config/public", response_model=PublicConfigResponse, summary="Public configuration")
@@ -56,6 +101,7 @@ async def get_public_config() -> PublicConfigResponse:
 async def get_game(
     game_id: str,
     session: AsyncSession = Depends(get_db_session),
+    user_data: tuple = Depends(require_auth),
 ) -> GameDetailResponse:
     """Get detailed game information including metadata provider links."""
     result = await session.execute(select(RomMGame).where(RomMGame.id == game_id))
@@ -96,8 +142,9 @@ async def get_game_art(
     game_id: str,
     type: str = Query("cover", description="Art type: cover, screenshot, etc."),
     session: AsyncSession = Depends(get_db_session),
+    user_data: tuple = Depends(require_auth),
 ) -> Response:
-    """Proxy request for game cover art with caching."""
+    """Proxy request for game cover art with caching (authenticated)."""
     import httpx
 
     from rommie.search.cache import SearchCacheManager
@@ -118,33 +165,48 @@ async def get_game_art(
     if not art_url:
         raise HTTPException(status_code=404, detail=f"No {type} art found for this game")
 
-    # Check cache
+    if not _is_safe_art_url(art_url):
+        raise HTTPException(status_code=502, detail="Art URL blocked")
+
+    # Check cache (v2 format: "<content-type>\n<base64>")
     cache = SearchCacheManager()
-    cache_key = f"art:{game_id}:{type}"
+    cache_key = f"art:v2:{game_id}:{type}"
     cached = await cache.client.get(cache_key)
 
     if cached:
-        # Return cached image
-        import base64
+        cached_type, _, cached_b64 = cached.partition("\n")
+        media_type = _allowed_image_content_type(cached_type) or "image/png"
+        return Response(
+            content=base64.b64decode(cached_b64),
+            media_type=media_type,
+            headers={"X-Content-Type-Options": "nosniff"},
+        )
 
-        from fastapi.responses import Response
-
-        image_data = base64.b64decode(cached)
-        return Response(content=image_data, media_type="image/*")
-
-    # Fetch from source
+    # Fetch from source: only allowlisted image types, size-capped streaming
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            response = await client.get(art_url)
-            response.raise_for_status()
+        async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+            async with client.stream("GET", art_url) as response:
+                response.raise_for_status()
 
-            # Cache the image (base64 encoded)
-            import base64
+                content_type = _allowed_image_content_type(response.headers.get("content-type"))
+                if content_type is None:
+                    raise HTTPException(status_code=502, detail="Upstream art is not an image")
 
-            image_b64 = base64.b64encode(response.content).decode()
-            await cache.client.setex(cache_key, 86400 * 7, image_b64)  # 7 days
+                body = bytearray()
+                async for chunk in response.aiter_bytes():
+                    body.extend(chunk)
+                    if len(body) > _MAX_ART_BYTES:
+                        raise HTTPException(status_code=502, detail="Upstream art too large")
 
-            media_type = response.headers.get("content-type", "image/*")
-            return Response(content=response.content, media_type=media_type)
+            await cache.client.setex(
+                cache_key, 86400 * 7, f"{content_type}\n{base64.b64encode(bytes(body)).decode()}"
+            )
+            return Response(
+                content=bytes(body),
+                media_type=content_type,
+                headers={"X-Content-Type-Options": "nosniff"},
+            )
+    except HTTPException:
+        raise
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Failed to fetch art: {str(e)}") from e
+        raise HTTPException(status_code=502, detail=f"Failed to fetch art: {e}") from e
