@@ -34,14 +34,14 @@ export const authApi = axios.create({
 
 // Response interceptor for error handling. Only the main client redirects on
 // 401: auth probes (e.g. /auth/me during startup) must fail soft so the app
-// can render its own logged-out state instead of looping through /auth/login.
+// can render its own logged-out state instead of looping through /login.
 api.interceptors.response.use(
   (response) => response,
   (error) => {
     if (error.response?.status === 401) {
       localStorage.removeItem('rommie-auth')
-      if (!window.location.pathname.startsWith('/auth/')) {
-        window.location.href = '/auth/login'
+      if (window.location.pathname !== '/login') {
+        window.location.href = '/login'
       }
     }
     return Promise.reject(error)

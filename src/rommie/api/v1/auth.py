@@ -21,8 +21,13 @@ router = APIRouter(tags=["Authentication"])
 
 
 @router.get("/login", response_model=LoginResponse, summary="Initiate OIDC login")
-async def login(request: Request) -> LoginResponse:
+async def login(request: Request) -> LoginResponse | RedirectResponse:
     """Initiate OIDC login flow with PKCE."""
+    # Browser navigations (bookmark, reload, stale links) go to the SPA
+    # login page at /login; XHR/fetch callers fall through to the JSON below.
+    if "text/html" in request.headers.get("accept", ""):
+        return RedirectResponse(url="/login")
+
     settings = get_settings()
 
     if settings.auth.mode == "single":
