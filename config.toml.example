@@ -53,7 +53,7 @@ rate_limit = 0.5
 enabled = false
 
 [sources.minerva]
-base_url = "https://minerva-archive.com"
+base_url = "https://minerva-archive.org"
 qbittorrent_url = "http://qbittorrent:8080"
 qbittorrent_user = "admin"
 qbittorrent_pass = "admin"

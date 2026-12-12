@@ -41,7 +41,7 @@ class MinervaSource(TorrentSource):
 
     def __init__(self, model: DownloadSourceModel) -> None:
         super().__init__(model)
-        self.base_url = self.config.get("base_url", "https://minerva-archive.com")
+        self.base_url = self.config.get("base_url", "https://minerva-archive.org")
         self.qbittorrent = QBittorrentClient(
             base_url=self.config.get("qbittorrent_url", "http://qbittorrent:8080"),
             username=self.config.get("qbittorrent_user", "admin"),
