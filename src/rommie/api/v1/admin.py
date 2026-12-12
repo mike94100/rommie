@@ -14,19 +14,25 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from rommie.auth.middleware import require_admin
+from rommie.celery_app import celery_app
 from rommie.config import _env_overrides, _validate_without_env, get_settings, reload_settings
 from rommie.database import get_db_session
 from rommie.models.download import DownloadJob, DownloadRequest
 from rommie.models.romm_game import RomMGame
+from rommie.models.seed_attempt import SeedAttempt
 from rommie.models.user import User
 from rommie.schemas.admin import (
     AdminSettingsResponse,
+    SeedAttemptConfirm,
+    SeedAttemptCreate,
+    SeedAttemptResponse,
     SettingsFieldResponse,
     SettingsUpdateRequest,
     StatsResponse,
     UserListResponse,
     UserUpdate,
 )
+from rommie.tasks.seed import _expected_hashes, resolve_seed_attempt
 from rommie.utils.logging import get_recent_logs
 
 router = APIRouter(prefix="/admin", tags=["Admin"])
@@ -368,6 +374,111 @@ async def update_admin_settings(
 
     reload_settings()
     return _settings_view()
+
+
+# --- Seed-from-library attempts (match existing ROMs to Minerva torrents) ---
+
+
+@router.post(
+    "/seed-attempts",
+    response_model=SeedAttemptResponse,
+    status_code=202,
+    summary="Start seed attempt",
+)
+async def start_seed_attempt(
+    payload: SeedAttemptCreate,
+    user_data: tuple = Depends(require_admin),
+    session: AsyncSession = Depends(get_db_session),
+) -> SeedAttempt:
+    """Start matching a library ROM to a Minerva torrent for seeding (admin)."""
+    game = await session.get(RomMGame, payload.game_id)
+    if game is None:
+        raise HTTPException(status_code=404, detail="Game not found in RomM mirror")
+
+    settings = get_settings()
+    library_path = (
+        str(Path(settings.romm.library_path) / game.file_path) if game.file_path else None
+    )
+    attempt = SeedAttempt(
+        game_id=payload.game_id,
+        state="checking",
+        library_path=library_path,
+        expected_hashes=_expected_hashes(game),
+    )
+    session.add(attempt)
+    await session.commit()
+    await session.refresh(attempt)
+
+    try:
+        celery_app.send_task(
+            "rommie.tasks.seed.seed_attempt_task",
+            args=[str(attempt.id)],
+            queue="cleanup",
+        )
+    except Exception as e:
+        attempt.state = "failed"
+        attempt.error_message = f"Failed to enqueue seed attempt: {e}"
+        await session.commit()
+        await session.refresh(attempt)
+
+    return attempt
+
+
+@router.get(
+    "/seed-attempts", response_model=list[SeedAttemptResponse], summary="List seed attempts"
+)
+async def list_seed_attempts(
+    limit: int = Query(50, ge=1, le=200),
+    user_data: tuple = Depends(require_admin),
+    session: AsyncSession = Depends(get_db_session),
+) -> list[SeedAttempt]:
+    """List recent seed attempts (admin only)."""
+    result = await session.execute(
+        select(SeedAttempt).order_by(SeedAttempt.created_at.desc()).limit(limit)
+    )
+    return list(result.scalars().all())
+
+
+@router.get(
+    "/seed-attempts/{attempt_id}",
+    response_model=SeedAttemptResponse,
+    summary="Get seed attempt",
+)
+async def get_seed_attempt(
+    attempt_id: UUID,
+    user_data: tuple = Depends(require_admin),
+    session: AsyncSession = Depends(get_db_session),
+) -> SeedAttempt:
+    """Get one seed attempt (admin only)."""
+    attempt = await session.get(SeedAttempt, attempt_id)
+    if attempt is None:
+        raise HTTPException(status_code=404, detail="Seed attempt not found")
+    return attempt
+
+
+@router.post(
+    "/seed-attempts/{attempt_id}/confirm",
+    response_model=SeedAttemptResponse,
+    summary="Resolve mismatched seed attempt",
+)
+async def confirm_seed_attempt(
+    attempt_id: UUID,
+    payload: SeedAttemptConfirm,
+    user_data: tuple = Depends(require_admin),
+) -> SeedAttempt:
+    """Apply the admin decision for a mismatched attempt (admin only).
+
+    ``replace`` overwrites the library ROM with the verified torrent file
+    and hardlinks them; ``separate`` seeds from the torrent dir only;
+    ``abort`` deletes the torrent and its data. The library is never
+    modified by the automatic matching task on a mismatch.
+    """
+    try:
+        return await resolve_seed_attempt(attempt_id, payload.action)
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    except RuntimeError as e:
+        raise HTTPException(status_code=502, detail=str(e)) from e
 
 
 @router.get("/logs", summary="Get recent logs")
