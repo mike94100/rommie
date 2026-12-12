@@ -1,5 +1,7 @@
 """Minerva-archive.com torrent source."""
 
+import asyncio
+import re
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from types import TracebackType
@@ -9,9 +11,18 @@ import httpx
 
 from rommie.models.download import DownloadSource as DownloadSourceModel
 from rommie.schemas.sources import SourceTestResponse
+from rommie.sources.http.lolroms import _CONSOLE_PATH_ALIASES, _result_sort_key
 from rommie.sources.registry import SearchResult, TorrentSource
-from rommie.sources.torrent.qbittorrent import QBittorrentClient, TorrentInfo, TorrentState
+from rommie.sources.torrent.qbittorrent import (
+    QBittorrentClient,
+    TorrentFile,
+    TorrentInfo,
+    TorrentState,
+)
+from rommie.utils.logging import get_logger
 from rommie.utils.paths import validate_path
+
+logger = get_logger(__name__)
 
 _ROM_EXTENSIONS = (
     ".zip",
@@ -50,6 +61,7 @@ class MinervaSource(TorrentSource):
         self.category = self.config.get("qbittorrent_category", "rommie")
         self.save_path = self.config.get("qbittorrent_save_path", "/downloads/torrents")
         self._client: httpx.AsyncClient | None = None
+        self._consoles_cache: list[str] | None = None
 
     @property
     def client(self) -> httpx.AsyncClient:
@@ -70,45 +82,171 @@ class MinervaSource(TorrentSource):
         game_console: str,
         game_hashes: dict[str, str],
     ) -> list[SearchResult]:
-        """Search for a game on Minerva."""
-        # Build search query
-        query = f"{game_name} {game_console}"
-        search_url = f"{self.base_url}/search"
-        params = {"q": query}
+        """Search Minerva via its JSON API (used by the site's own search UI).
 
-        try:
-            response = await self.client.get(search_url, params=params)
-            response.raise_for_status()
-            html = response.text
+        ``GET /v1/api/rom/search?query=<lowercased>&offset=0`` returns
+        ``[{id, full_path, magnet, so_id}]`` (~100/page, not relevance
+        ordered). Magnets are per-collection (group/system sets), so file
+        selection happens at add-time via qBittorrent file priorities.
+        429/503 means the archive is busy — back off and retry briefly.
 
-            # Parse results
-            results = self._parse_search_results(html, game_name, game_console)
-            return results
-        except Exception:
-            # Log error and return empty
-            return []
+        Console handling: resolve the Minerva console name from the
+        ``/v1/api/rom/filters`` list and filter server-side; if unresolved,
+        paginate up to 5 pages until a client-side console match appears.
+        """
+        console_name = await self._resolve_console_name(game_console) if game_console else None
+
+        collected: list[dict[str, Any]] = []
+        offset = 0
+        for _page in range(5):
+            items = await self._fetch_search_page(
+                game_name.lower(), offset=offset, console_name=console_name
+            )
+            if not items:
+                break
+            collected.extend(items)
+            if console_name:
+                break
+            if game_console and self._any_console_match(collected, game_console):
+                break
+            if len(items) < 100:
+                break
+            offset += len(items)
+
+        return self._parse_search_results(
+            collected, game_name, "" if console_name else game_console
+        )
+
+    async def _fetch_search_page(
+        self, query: str, *, offset: int, console_name: str | None
+    ) -> list[dict[str, Any]] | None:
+        search_url = f"{self.base_url.rstrip('/')}/v1/api/rom/search"
+        params: dict[str, str | int] = {"query": query, "offset": offset}
+        if console_name:
+            params["console"] = console_name
+
+        for attempt in range(4):
+            try:
+                response = await self.client.get(search_url, params=params)
+                if response.status_code in (429, 503) and attempt < 3:
+                    await asyncio.sleep(2**attempt)
+                    continue
+                response.raise_for_status()
+                items = response.json()
+                if not isinstance(items, list):
+                    logger.warning("Minerva search returned non-list payload", query=query)
+                    return []
+                return items
+            except Exception as e:
+                logger.warning("Minerva search failed", query=query, error=str(e))
+                return None
+        return None
+
+    @staticmethod
+    def _aliases_for(game_console: str) -> tuple[str, ...]:
+        key = game_console.lower().strip().replace("_", " ").replace("-", " ")
+        return _CONSOLE_PATH_ALIASES.get(key, (key,))
+
+    def _any_console_match(self, items: list[dict[str, Any]], game_console: str) -> bool:
+        aliases = self._aliases_for(game_console)
+        return any(
+            alias in str(item.get("full_path") or "").lower() for item in items for alias in aliases
+        )
+
+    async def _resolve_console_name(self, game_console: str) -> str | None:
+        """Map a RomM console name to Minerva's console list (cached)."""
+        if self._consoles_cache is None:
+            try:
+                response = await self.client.get(f"{self.base_url.rstrip('/')}/v1/api/rom/filters")
+                response.raise_for_status()
+                data = response.json()
+                consoles = data.get("consoles") if isinstance(data, dict) else None
+                if isinstance(consoles, list):
+                    self._consoles_cache = [str(c) for c in consoles]
+            except Exception as e:
+                logger.warning("Minerva filters fetch failed", error=str(e))
+                return None
+
+        if not self._consoles_cache:
+            return None
+
+        lowered = {name.lower(): name for name in self._consoles_cache}
+        aliases = self._aliases_for(game_console)
+        for alias in aliases:
+            if alias in lowered:
+                return lowered[alias]
+        for alias in aliases:
+            for lowered_name, original in lowered.items():
+                if alias in lowered_name:
+                    return original
+        return None
 
     def _parse_search_results(
         self,
-        html: str,
+        items: list[dict[str, Any]],
         game_name: str,
         game_console: str,
     ) -> list[SearchResult]:
-        """Parse search results from Minerva HTML."""
+        """Map Minerva API items to SearchResults (magnet = download_url)."""
         results: list[SearchResult] = []
+        for item in items:
+            full_path = str(item.get("full_path") or "")
+            magnet = str(item.get("magnet") or "")
+            if not full_path or not magnet:
+                continue
 
-        # This is a placeholder - actual implementation would parse Minerva's HTML
-        # Minerva typically has a table or list of torrents with:
-        # - Game name
-        # - Magnet links or .torrent download links
-        # - File sizes
-        # - Seed/peer counts
+            filename = Path(full_path).name
+            stem = filename.rsplit(".", 1)[0] if "." in filename else filename
+            segments = [p for p in full_path.replace("\\", "/").split("/") if p and p != "."]
+            system = segments[1] if len(segments) > 2 else (segments[0] if segments else "")
+            infohash_match = re.search(r"xt=urn:btih:([a-zA-Z0-9]+)", magnet)
 
-        # Example patterns to look for:
-        # - Magnet links: magnet:?xt=urn:btih:...
-        # - Torrent links: /download/[hash].torrent
+            results.append(
+                SearchResult(
+                    source_id="minerva",
+                    game_name=stem,
+                    game_console=system,
+                    download_url=magnet,
+                    hashes={},
+                    file_size=None,
+                    metadata={
+                        "path": full_path,
+                        "so_id": item.get("so_id"),
+                        "infohash": infohash_match.group(1).lower() if infohash_match else None,
+                    },
+                )
+            )
 
+        if game_console:
+            aliases = self._aliases_for(game_console)
+            results = [
+                r
+                for r in results
+                if any(
+                    alias in str((r.metadata or {}).get("path", "")).lower() for alias in aliases
+                )
+            ]
+
+        results.sort(key=lambda r: _result_sort_key(r, game_name))
         return results
+
+    @staticmethod
+    def _select_torrent_file(files: list[TorrentFile], game_name: str) -> TorrentFile | None:
+        """Pick the ROM file to download from a (collection) torrent."""
+        rom_files = [f for f in files if Path(f.name).suffix.lower() in _ROM_EXTENSIONS]
+        if not rom_files:
+            return None
+
+        stem = game_name.lower()
+        tiers = (
+            [f for f in rom_files if Path(f.name).stem.lower() == stem],
+            [f for f in rom_files if Path(f.name).stem.lower().startswith(stem)],
+            [f for f in rom_files if stem in f.name.lower()],
+        )
+        for tier in tiers:
+            if tier:
+                return max(tier, key=lambda f: f.size)
+        return None
 
     async def get_magnet_or_torrent(self, search_result: SearchResult) -> str:
         """Get magnet link or torrent URL."""
@@ -119,8 +257,13 @@ class MinervaSource(TorrentSource):
         magnet_or_url: str,
         game_name: str,
     ) -> str:
-        """Add torrent to qBittorrent and return hash."""
-        # Add torrent to qBittorrent
+        """Add torrent, select only the wanted ROM file, return its hash.
+
+        Minerva magnets are per-collection torrents (whole system sets), so
+        after locating the torrent we set every other file's priority to 0
+        and only the selected ROM file to 1 — otherwise qBittorrent would
+        download the entire collection.
+        """
         await self.qbittorrent.add_torrent(
             magnet_or_url,
             category=self.category,
@@ -128,23 +271,44 @@ class MinervaSource(TorrentSource):
             tags=["rommie", game_name],
         )
 
-        # Wait a moment and find the torrent by name
-        import asyncio
+        torrent_hash: str | None = None
+        for _ in range(10):
+            await asyncio.sleep(2)
+            torrents = await self.qbittorrent.get_torrents(category=self.category)
+            # Exact-name match first, then containment. Never fall back to an
+            # unrelated torrent in the category — a wrong hash downloads the
+            # wrong game under concurrency.
+            match = next(
+                (t for t in torrents if t.name.lower() == game_name.lower()),
+                next(
+                    (t for t in torrents if game_name.lower() in t.name.lower()),
+                    None,
+                ),
+            )
+            if match is not None:
+                torrent_hash = match.hash
+                break
 
-        await asyncio.sleep(2)
+        if torrent_hash is None:
+            raise Exception("Torrent not found in qBittorrent after adding")
 
-        torrents = await self.qbittorrent.get_torrents(category=self.category)
-        # Exact-name match first, then containment. Never fall back to an
-        # unrelated torrent in the category — a wrong hash downloads the
-        # wrong game under concurrency.
-        for torrent in torrents:
-            if torrent.name.lower() == game_name.lower():
-                return torrent.hash
-        for torrent in torrents:
-            if game_name.lower() in torrent.name.lower():
-                return torrent.hash
+        files: list[TorrentFile] = []
+        for _ in range(15):
+            files = await self.qbittorrent.get_torrent_files(torrent_hash)
+            if files:
+                break
+            await asyncio.sleep(2)
 
-        raise Exception("Torrent not found in qBittorrent after adding")
+        target = self._select_torrent_file(files, game_name)
+        if target is None:
+            raise Exception("No matching ROM file in torrent after adding")
+
+        others = [f.index for f in files if f.index != target.index]
+        if others:
+            await self.qbittorrent.set_file_priority(torrent_hash, others, 0)
+        await self.qbittorrent.set_file_priority(torrent_hash, [target.index], 1)
+
+        return torrent_hash
 
     async def wait_for_completion(
         self,

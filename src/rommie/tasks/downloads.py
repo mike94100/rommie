@@ -216,7 +216,7 @@ async def _download_torrent_task_async(job_data: dict, task_id: str, task_self: 
     request_id = UUID(job_data["request_id"])
     url = job_data["url"]
     destination_path = job_data["destination_path"]
-    job_data["staging_path"]
+    staging_path = job_data["staging_path"]
     expected_hashes = job_data["expected_hashes"]
 
     db.initialize()
@@ -283,6 +283,17 @@ async def _download_torrent_task_async(job_data: dict, task_id: str, task_self: 
                     raise Exception("Could not find completed torrent")
             else:
                 raise Exception("Unknown source type")
+
+            # Archives (.zip/.7z from Minerva sets): extract the inner ROM
+            # so verification and DAT placement use the real file.
+            from rommie.downloads.archive import destination_for_extracted, maybe_extract_rom
+
+            extracted_file = await maybe_extract_rom(
+                Path(rom_file), Path(staging_path) / "extracted", expected_hashes
+            )
+            if extracted_file != Path(rom_file):
+                destination_path = destination_for_extracted(destination_path, extracted_file)
+                rom_file = str(extracted_file)
 
             # Verify hashes
             job.status = "VERIFYING"

@@ -162,7 +162,15 @@ def _console_matches(url: str, console: str, *, exact: bool) -> bool:
 
 def _result_sort_key(result: SearchResult, game_name: str) -> tuple[int, int, int]:
     name = result.game_name.lower()
-    exact_start = 0 if name.startswith(game_name.lower()) else 1
+    target = game_name.lower()
+    # Exact DAT stem ("Game (USA)") beats prefixed combos ("Game + …") and
+    # loose substring hits.
+    if name == target or name.startswith(f"{target} ("):
+        exact_start = 0
+    elif name.startswith(target):
+        exact_start = 1
+    else:
+        exact_start = 2
     bad_tag = 1 if any(tag in name for tag in _BAD_TAGS) else 0
     if "(usa" in name:
         region_rank = 0
