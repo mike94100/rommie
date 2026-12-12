@@ -1,13 +1,20 @@
-import { useParams, Link } from 'react-router-dom'
-import { 
-  Gamepad2, Globe, Hash, Calendar, Users, Tag, ExternalLink, 
-  Download, Copy, AlertCircle, Info, Shield
+import { useEffect, useRef, useState } from 'react'
+import { useParams, Link, useNavigate } from 'react-router-dom'
+import {
+  Gamepad2, Globe, Hash, Calendar, Users, Tag, ExternalLink,
+  Download, Copy, AlertCircle, Info, Sprout
 } from 'lucide-react'
-import { useQuery } from '@tanstack/react-query'
-import { cn, formatBytes, formatDate } from '../lib/utils'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { cn, formatBytes, formatDate, getApiErrorMessage } from '../lib/utils'
 import { api } from '../lib/api'
 import { LoadingSpinner } from '../components/ui/LoadingSpinner'
 import { MetadataProviderLinks } from '../components/MetadataProviderLinks'
+import { useAuth } from '../hooks/useAuth'
+import {
+  HashComparison,
+  SeedAttemptBadge,
+  type SeedAttempt,
+} from '../components/SeedAttempts'
 
 interface GameDetail {
   id: string
@@ -32,6 +39,19 @@ interface GameDetail {
 
 export function GameDetailPage() {
   const { id } = useParams()
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
+  const user = useAuth((state) => state.user)
+  const isAdmin = user?.role === 'admin'
+  const [seedAttemptId, setSeedAttemptId] = useState<string | null>(null)
+  const seedPollDeadlineRef = useRef<number | null>(null)
+
+  // Navigating to another game must not carry over the previous game's
+  // seed attempt (id, panel, or poll deadline).
+  useEffect(() => {
+    setSeedAttemptId(null)
+    seedPollDeadlineRef.current = null
+  }, [id])
 
   const { data: game, isLoading, error, refetch } = useQuery<GameDetail, Error>({
     queryKey: ['game', id],
@@ -40,11 +60,66 @@ export function GameDetailPage() {
         const response = await api.get(`/games/${id}`)
         return response.data as GameDetail
       } catch (err) {
-        throw new Error(err instanceof Error ? err.message : 'Failed to fetch game')
+        throw new Error(getApiErrorMessage(err, 'Failed to fetch game'))
       }
     },
     enabled: !!id,
     staleTime: 10 * 60 * 1000, // 10 minutes
+  })
+
+  const { data: seedAttempt, error: seedAttemptError } = useQuery<SeedAttempt, Error>({
+    queryKey: ['seed-attempt', seedAttemptId],
+    queryFn: async (): Promise<SeedAttempt> => {
+      const response = await api.get(`/admin/seed-attempts/${seedAttemptId}`)
+      return response.data as SeedAttempt
+    },
+    enabled: !!seedAttemptId && isAdmin,
+    staleTime: 0,
+    // Poll while checking, but stop after ~10 minutes from the start so a
+    // stuck attempt doesn't poll forever.
+    refetchInterval: (query) => {
+      if (query.state.data?.state !== 'checking') return false
+      const deadline = seedPollDeadlineRef.current
+      if (deadline !== null && Date.now() > deadline) return false
+      return 3000
+    },
+  })
+
+  const requestDownloadMutation = useMutation({
+    mutationFn: async () => {
+      if (!game) throw new Error('Game not loaded')
+      const gameHashes = Object.fromEntries(
+        Object.entries(game.hashes).filter(
+          (entry): entry is [string, string] =>
+            typeof entry[1] === 'string' && entry[1].trim() !== '',
+        ),
+      )
+      const response = await api.post('/requests', {
+        game_id: game.id,
+        game_name: game.name,
+        game_console: game.console,
+        game_hashes: gameHashes,
+        priority: 5,
+      })
+      return response.data
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['requests'] })
+      navigate('/requests')
+    },
+  })
+
+  const seedMutation = useMutation({
+    mutationFn: async () => {
+      if (!game) throw new Error('Game not loaded')
+      const response = await api.post('/admin/seed-attempts', { game_id: game.id })
+      return response.data as SeedAttempt
+    },
+    onSuccess: (attempt) => {
+      setSeedAttemptId(attempt.id)
+      seedPollDeadlineRef.current = Date.now() + 10 * 60 * 1000
+      void queryClient.invalidateQueries({ queryKey: ['seed-attempts'] })
+    },
   })
 
   const copyToClipboard = async (text: string) => {
@@ -274,14 +349,75 @@ export function GameDetailPage() {
               Actions
             </h2>
             <div className="flex flex-col gap-3">
-              <button className="px-4 py-3 rounded-lg bg-primary text-primary-foreground font-medium flex items-center justify-center gap-2 hover:bg-primary/90 transition-colors">
+              <button
+                onClick={() => requestDownloadMutation.mutate()}
+                disabled={requestDownloadMutation.isPending}
+                className="px-4 py-3 rounded-lg bg-primary text-primary-foreground font-medium flex items-center justify-center gap-2 hover:bg-primary/90 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+              >
                 <Download className="h-5 w-5" />
-                Request Download
+                {requestDownloadMutation.isPending ? 'Requesting...' : 'Request Download'}
               </button>
-              <button className="px-4 py-3 rounded-lg border border-input bg-background font-medium flex items-center justify-center gap-2 hover:bg-accent transition-colors">
-                <Shield className="h-5 w-5" />
-                Direct Download (Admin)
-              </button>
+              {isAdmin && (
+                <button
+                  onClick={() => seedMutation.mutate()}
+                  disabled={seedMutation.isPending || seedAttempt?.state === 'checking'}
+                  className="px-4 py-3 rounded-lg border border-input bg-background font-medium flex items-center justify-center gap-2 hover:bg-accent disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
+                >
+                  <Sprout className="h-5 w-5" />
+                  {seedMutation.isPending ? 'Starting...' : 'Seed from Minerva'}
+                </button>
+              )}
+              {requestDownloadMutation.error && (
+                <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 flex items-start gap-2">
+                  <AlertCircle className="h-5 w-5 flex-shrink-0" />
+                  <p className="text-sm">
+                    {getApiErrorMessage(
+                      requestDownloadMutation.error,
+                      'Failed to create download request',
+                    )}
+                  </p>
+                </div>
+              )}
+              {seedMutation.error && (
+                <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 flex items-start gap-2">
+                  <AlertCircle className="h-5 w-5 flex-shrink-0" />
+                  <p className="text-sm">
+                    {getApiErrorMessage(seedMutation.error, 'Failed to start seed attempt')}
+                  </p>
+                </div>
+              )}
+              {seedAttempt && (
+                <div className="rounded-lg border bg-muted/50 p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-medium">Seed attempt</span>
+                    <SeedAttemptBadge state={seedAttempt.state} />
+                  </div>
+                  {seedAttempt.state === 'checking' && (
+                    <p className="text-sm text-muted-foreground">
+                      Checking the library file against the Minerva torrent…
+                    </p>
+                  )}
+                  {seedAttempt.state === 'mismatched' && (
+                    <p className="text-sm text-muted-foreground">
+                      Hashes differ — review the attempt on the Downloads page.
+                    </p>
+                  )}
+                  {seedAttempt.error_message && (
+                    <p className="text-sm text-red-600">{seedAttempt.error_message}</p>
+                  )}
+                </div>
+              )}
+              {seedAttemptError && (
+                <p className="text-sm text-red-600">
+                  {getApiErrorMessage(seedAttemptError, 'Failed to load seed attempt')}
+                </p>
+              )}
+              {seedAttempt?.state === 'mismatched' && (
+                <HashComparison
+                  expected={seedAttempt.expected_hashes}
+                  actual={seedAttempt.actual_hashes}
+                />
+              )}
             </div>
           </div>
 
