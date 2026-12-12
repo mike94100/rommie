@@ -240,6 +240,44 @@ async def test_admin_settings_patch_persists_and_locks_env(app_client, monkeypat
         get_settings.cache_clear()
 
 
+async def test_seed_attempt_lifecycle_gates(app_client):
+    missing = await app_client.post("/api/admin/seed-attempts", json={"game_id": "nope"})
+    assert missing.status_code == 404
+
+    from rommie.database import db
+    from rommie.models.romm_game import RomMGame
+
+    async with db.session() as session:
+        session.add(
+            RomMGame(
+                id="seed-game-1",
+                name="Seed Game",
+                console="NES",
+                file_size=100,
+                file_path="seed-game.nes",
+                sha1="abc123",
+            )
+        )
+        await session.commit()
+
+    started = await app_client.post("/api/admin/seed-attempts", json={"game_id": "seed-game-1"})
+    assert started.status_code == 202
+    attempt = started.json()
+    assert attempt["game_id"] == "seed-game-1"
+    assert attempt["state"] in ("checking", "failed")  # failed only if broker down
+    assert attempt["expected_hashes"] == {"sha1": "abc123"}
+
+    listed = await app_client.get("/api/admin/seed-attempts")
+    assert listed.status_code == 200
+    assert any(a["id"] == attempt["id"] for a in listed.json())
+
+    # Confirm is only valid from the mismatched (manual-review) state.
+    confirm = await app_client.post(
+        f"/api/admin/seed-attempts/{attempt['id']}/confirm", json={"action": "replace"}
+    )
+    assert confirm.status_code == 409
+
+
 async def test_source_registry_refreshes_and_health_updates(app_client):
     from rommie.database import db
     from rommie.models.download import DownloadSource
