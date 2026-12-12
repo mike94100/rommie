@@ -81,7 +81,7 @@ class LOLROMsConfig(BaseModel):
 
 
 class MinervaConfig(BaseModel):
-    base_url: str = "https://minerva-archive.com"
+    base_url: str = "https://minerva-archive.org"
     qbittorrent_url: str = "http://qbittorrent:8080"
     qbittorrent_user: str = "admin"
     qbittorrent_pass: str = "admin"

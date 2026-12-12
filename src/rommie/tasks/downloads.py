@@ -74,6 +74,17 @@ async def _download_http_task_async(job_data: dict, task_id: str, task_self: Any
             filename = Path(url).name or "download"
             staged_file = await stage_download(url, staging_path, filename)
 
+            # Archives (.7z/.zip from LOLROMs/Minerva): extract the inner ROM
+            # so hash verification and DAT placement use the real file.
+            from rommie.downloads.archive import destination_for_extracted, maybe_extract_rom
+
+            extracted_file = await maybe_extract_rom(
+                staged_file, Path(staging_path) / "extracted", expected_hashes
+            )
+            if extracted_file != staged_file:
+                destination_path = destination_for_extracted(destination_path, extracted_file)
+                staged_file = extracted_file
+
             # Get file size
             file_size = get_file_size(staged_file)
             job.total_bytes = file_size
