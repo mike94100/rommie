@@ -12,6 +12,7 @@ from rommie.tasks.romm_sync import (
     romm_full_sync_task,
     romm_incremental_sync_task,
 )
+from rommie.tasks.seed import seed_attempt_task
 from rommie.tasks.source_health import check_all_sources_task, check_source_health_task
 
 __all__ = [
@@ -26,4 +27,5 @@ __all__ = [
     "cleanup_expired_sessions_task",
     "cleanup_expired_search_cache_task",
     "pg_backup_task",
+    "seed_attempt_task",
 ]

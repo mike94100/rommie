@@ -148,6 +148,7 @@ celery_app.conf.update(
         "rommie.tasks.notifications.*": {"queue": "notifications"},
         "rommie.tasks.cleanup.*": {"queue": "cleanup"},
         "rommie.tasks.backup.*": {"queue": "cleanup"},
+        "rommie.tasks.seed.*": {"queue": "cleanup"},
     },
     # Worker configuration
     worker_log_format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -165,6 +166,7 @@ celery_app.autodiscover_tasks(
         "rommie.tasks.notifications",
         "rommie.tasks.cleanup",
         "rommie.tasks.backup",
+        "rommie.tasks.seed",
     ]
 )
 
