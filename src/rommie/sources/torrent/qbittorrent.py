@@ -298,6 +298,15 @@ class QBittorrentClient:
         )
         return response.text == "Ok."
 
+    async def recheck_torrent(self, torrent_hash: str) -> bool:
+        """Force a hash recheck of the torrent's files (paused-safe: read-only)."""
+        response = await self._request(
+            "POST",
+            "/api/v2/torrents/recheck",
+            data={"hashes": torrent_hash},
+        )
+        return response.text == "Ok."
+
     async def resume_torrent(self, torrent_hash: str) -> bool:
         """Resume torrent."""
         response = await self._request(

@@ -54,6 +54,38 @@ class SettingsUpdateRequest(BaseModel):
     updates: dict[str, Any]
 
 
+class SeedAttemptCreate(BaseModel):
+    """Start a seed-from-library attempt for a RomM mirror game."""
+
+    game_id: str
+
+
+class SeedAttemptConfirm(BaseModel):
+    """Resolve a mismatched seed attempt (manual review decision)."""
+
+    action: Literal["replace", "separate", "abort"]
+
+
+class SeedAttemptResponse(BaseModel):
+    """Seed attempt state."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    game_id: str
+    state: str
+    torrent_hash: str | None
+    candidate_path: str | None
+    torrent_path: str | None
+    library_path: str | None
+    expected_hashes: dict[str, str]
+    actual_hashes: dict[str, Any] | None
+    recheck_progress: float | None
+    error_message: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
 class StatsResponse(BaseModel):
     """System statistics."""
 
