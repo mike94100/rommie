@@ -1,88 +1,234 @@
 import { useParams, Link } from 'react-router-dom'
-import { Download, ArrowLeft, Clock, Check, X } from 'lucide-react'
-import { cn } from '../lib/utils'
+import { ArrowLeft, AlertCircle, Check, X } from 'lucide-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { api } from '../lib/api'
+import { formatDateTime, getApiErrorMessage } from '../lib/utils'
+import { LoadingSpinner } from '../components/ui/LoadingSpinner'
+import { useAuth } from '../hooks/useAuth'
+import { RequestStatusBadge } from '../components/RequestStatusBadge'
+import type { DownloadRequestItem } from '../lib/requests'
+
+const HASH_LABELS: Record<string, string> = {
+  crc32: 'CRC32',
+  md5: 'MD5',
+  sha1: 'SHA-1',
+  sha256: 'SHA-256',
+}
 
 export function RequestDetailPage() {
   const { id } = useParams()
-  
+  const queryClient = useQueryClient()
+  const user = useAuth((state) => state.user)
+  const isAdmin = user?.role === 'admin'
+
+  const { data: request, isLoading, error, refetch } = useQuery<DownloadRequestItem, Error>({
+    queryKey: ['request', id],
+    queryFn: async (): Promise<DownloadRequestItem> => {
+      try {
+        const response = await api.get(`/requests/${id}`)
+        return response.data as DownloadRequestItem
+      } catch (err) {
+        throw new Error(getApiErrorMessage(err, 'Failed to fetch request'))
+      }
+    },
+    enabled: !!id,
+    staleTime: 30 * 1000,
+  })
+
+  const updateMutation = useMutation({
+    mutationFn: async (status: 'APPROVED' | 'DENIED') => {
+      const response = await api.patch(`/requests/${id}`, { status })
+      return response.data as DownloadRequestItem
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['request', id] })
+      void queryClient.invalidateQueries({ queryKey: ['requests'] })
+    },
+  })
+
+  const handleRefetch = () => {
+    refetch()
+  }
+
+  if (isLoading) {
+    return (
+      <div className="max-w-2xl mx-auto">
+        <div className="mb-8">
+          <Link
+            to="/requests"
+            className="text-sm text-muted-foreground hover:text-foreground flex items-center gap-1 mb-4"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            Back to Requests
+          </Link>
+          <LoadingSpinner size="lg" />
+        </div>
+      </div>
+    )
+  }
+
+  if (error) {
+    return (
+      <div className="max-w-2xl mx-auto text-center py-16">
+        <Link
+          to="/requests"
+          className="text-sm text-muted-foreground hover:text-foreground flex items-center gap-1 mb-4"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          Back to Requests
+        </Link>
+        <AlertCircle className="h-12 w-12 text-red-500 mx-auto mb-4" />
+        <h2 className="text-2xl font-bold mb-2">Failed to load request</h2>
+        <p className="text-muted-foreground mb-6">{error.message}</p>
+        <button
+          onClick={handleRefetch}
+          className="px-4 py-2 rounded-lg bg-primary text-primary-foreground"
+        >
+          Retry
+        </button>
+      </div>
+    )
+  }
+
+  if (!request) {
+    return (
+      <div className="max-w-2xl mx-auto text-center py-16">
+        <Link
+          to="/requests"
+          className="text-sm text-muted-foreground hover:text-foreground flex items-center gap-1 mb-4"
+        >
+          <ArrowLeft className="h-4 w-4" />
+          Back to Requests
+        </Link>
+        <AlertCircle className="h-12 w-12 text-red-500 mx-auto mb-4" />
+        <h2 className="text-2xl font-bold mb-2">Request not found</h2>
+        <p className="text-muted-foreground mb-6">The requested download request could not be found.</p>
+        <Link
+          to="/requests"
+          className="px-4 py-2 rounded-lg bg-primary text-primary-foreground inline-block"
+        >
+          Back to Requests
+        </Link>
+      </div>
+    )
+  }
+
+  const hashEntries = Object.entries(request.game_hashes ?? {}).filter(
+    ([, value]) => typeof value === 'string' && value.trim() !== '',
+  )
+  const mutationErrorMessage = updateMutation.error
+    ? getApiErrorMessage(updateMutation.error, 'Failed to update request')
+    : null
+
   return (
     <div className="max-w-2xl mx-auto">
       <div className="mb-8">
-        <Link to="/requests" className="text-sm text-muted-foreground hover:text-foreground flex items-center gap-1 mb-4">
+        <Link
+          to="/requests"
+          className="text-sm text-muted-foreground hover:text-foreground flex items-center gap-1 mb-4"
+        >
           <ArrowLeft className="h-4 w-4" />
           Back to Requests
         </Link>
         <h1 className="text-3xl font-bold">Request Details</h1>
-        <p className="text-muted-foreground">Request ID: {id}</p>
+        <p className="text-muted-foreground">Request ID: {request.id}</p>
       </div>
-      
+
       <div className="space-y-6">
         <div className="rounded-xl border bg-card p-6">
           <div className="flex items-start justify-between mb-6">
             <div>
-              <h2 className="text-xl font-semibold">Super Mario Bros.</h2>
-              <p className="text-muted-foreground">NES • Requested by user@example.com</p>
+              <h2 className="text-xl font-semibold">{request.game_name}</h2>
+              <p className="text-muted-foreground">{request.game_console}</p>
             </div>
-            <span className={cn(
-              'px-3 py-1 rounded-full text-sm font-medium',
-              'bg-yellow-100 text-yellow-800'
-            )}>
-              <Clock className="h-4 w-4 inline mr-1" />
-              Pending
-            </span>
+            <RequestStatusBadge status={request.status} />
           </div>
-          
+
           <div className="grid grid-cols-2 gap-4 mb-6">
             <div>
               <p className="text-sm text-muted-foreground">Requested</p>
-              <p className="font-medium">Dec 5, 2026 10:30 AM</p>
+              <p className="font-medium">{formatDateTime(request.requested_at)}</p>
             </div>
             <div>
               <p className="text-sm text-muted-foreground">Priority</p>
-              <p className="font-medium">Normal (5)</p>
+              <p className="font-medium">{request.priority}</p>
             </div>
+            {request.approved_at && (
+              <div>
+                <p className="text-sm text-muted-foreground">Approved</p>
+                <p className="font-medium">{formatDateTime(request.approved_at)}</p>
+              </div>
+            )}
+            {request.completed_at && (
+              <div>
+                <p className="text-sm text-muted-foreground">Completed</p>
+                <p className="font-medium">{formatDateTime(request.completed_at)}</p>
+              </div>
+            )}
+            {request.source_id && (
+              <div>
+                <p className="text-sm text-muted-foreground">Source ID</p>
+                <p className="font-medium break-all">{request.source_id}</p>
+              </div>
+            )}
+            {request.source_url && (
+              <div>
+                <p className="text-sm text-muted-foreground">Source URL</p>
+                <p className="font-medium break-all">{request.source_url}</p>
+              </div>
+            )}
           </div>
-          
-          <div className="rounded-lg bg-muted p-4 mb-6">
-            <p className="text-sm text-muted-foreground mb-2">Hashes</p>
-            <div className="font-mono text-sm space-y-1">
-              <div><span className="text-muted-foreground">CRC32: </span><code>1a2b3c4d</code></div>
-              <div><span className="text-muted-foreground">MD5: </span><code>abcdef1234567890...</code></div>
-              <div><span className="text-muted-foreground">SHA-1: </span><code>fedcba0987654321...</code></div>
-              <div><span className="text-muted-foreground">SHA-256: </span><code>1234567890abcdef...</code></div>
-            </div>
-          </div>
-          
-          <div className="flex flex-wrap gap-3">
-            <button className="px-4 py-2 rounded-lg bg-primary text-primary-foreground font-medium flex items-center gap-2">
-              <Download className="h-4 w-4" />
-              Download (Admin)
-            </button>
-            <button className="px-4 py-2 rounded-lg bg-green-600 text-white font-medium flex items-center gap-2">
-              <Check className="h-4 w-4" />
-              Approve
-            </button>
-            <button className="px-4 py-2 rounded-lg bg-red-600 text-white font-medium flex items-center gap-2">
-              <X className="h-4 w-4" />
-              Deny
-            </button>
-          </div>
-        </div>
-        
-        <div className="rounded-xl border bg-card p-6">
-          <h3 className="text-lg font-semibold mb-4">Progress</h3>
-          <div className="space-y-4">
-            <div className="flex items-center gap-3">
-              <div className="w-8 h-8 rounded-full border-2 border-primary border-t-transparent animate-spin" />
-              <div className="flex-1">
-                <p className="font-medium">Downloading from LOLROMs</p>
-                <p className="text-sm text-muted-foreground">45% • 12.5 MB / 28.3 MB • 2.1 MB/s</p>
+
+          {hashEntries.length > 0 && (
+            <div className="rounded-lg bg-muted p-4 mb-6">
+              <p className="text-sm text-muted-foreground mb-2">Hashes</p>
+              <div className="font-mono text-sm space-y-1">
+                {hashEntries.map(([algo, value]) => (
+                  <div key={algo}>
+                    <span className="text-muted-foreground">
+                      {HASH_LABELS[algo] ?? algo.toUpperCase()}:{' '}
+                    </span>
+                    <code>{value}</code>
+                  </div>
+                ))}
               </div>
             </div>
-            <div className="h-2 bg-muted rounded-full overflow-hidden">
-              <div className="h-full bg-primary rounded-full transition-all" style={{ width: '45%' }} />
+          )}
+
+          {request.error_message && (
+            <div className="mb-6 p-4 rounded-lg bg-red-50 border border-red-200 text-red-700 flex items-center gap-3">
+              <AlertCircle className="h-5 w-5 flex-shrink-0" />
+              <p className="text-sm">{request.error_message}</p>
             </div>
-          </div>
+          )}
+
+          {mutationErrorMessage && (
+            <div className="mb-6 p-4 rounded-lg bg-red-50 border border-red-200 text-red-700 flex items-center gap-3">
+              <AlertCircle className="h-5 w-5 flex-shrink-0" />
+              <p className="text-sm">{mutationErrorMessage}</p>
+            </div>
+          )}
+
+          {isAdmin && request.status === 'PENDING' && (
+            <div className="flex flex-wrap gap-3">
+              <button
+                onClick={() => updateMutation.mutate('APPROVED')}
+                disabled={updateMutation.isPending}
+                className="px-4 py-2 rounded-lg bg-green-600 text-white font-medium flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <Check className="h-4 w-4" />
+                Approve
+              </button>
+              <button
+                onClick={() => updateMutation.mutate('DENIED')}
+                disabled={updateMutation.isPending}
+                className="px-4 py-2 rounded-lg bg-red-600 text-white font-medium flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <X className="h-4 w-4" />
+                Deny
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>

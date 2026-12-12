@@ -45,3 +45,42 @@ export function truncate(str: string, length: number) {
   if (str.length <= length) return str
   return str.slice(0, length) + '...'
 }
+
+/**
+ * Extract a human-readable message from an axios/FastAPI error.
+ *
+ * FastAPI returns `{ detail: string }` for HTTP errors and
+ * `{ detail: [{ msg, ... }] }` for 422 validation failures; both are
+ * surfaced verbatim so server text (e.g. seed-confirm 409/502 details)
+ * reaches the user. Anything unrecognised falls back to `fallback`.
+ */
+export function getApiErrorMessage(error: unknown, fallback: string): string {
+  if (error && typeof error === 'object') {
+    const response = (error as { response?: unknown }).response
+    if (response && typeof response === 'object') {
+      const data = (response as { data?: unknown }).data
+      if (typeof data === 'string' && data.trim()) {
+        return data
+      }
+      if (data && typeof data === 'object') {
+        const detail = (data as { detail?: unknown }).detail
+        if (typeof detail === 'string' && detail.trim()) {
+          return detail
+        }
+        if (Array.isArray(detail)) {
+          const messages = detail
+            .map((item) =>
+              item && typeof item === 'object' && 'msg' in item
+                ? String((item as { msg?: unknown }).msg ?? '')
+                : '',
+            )
+            .filter((msg) => msg.trim() !== '')
+          if (messages.length > 0) {
+            return messages.join('; ')
+          }
+        }
+      }
+    }
+  }
+  return fallback
+}
