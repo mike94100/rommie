@@ -71,6 +71,17 @@ class TorrentInfo:
         return self.progress >= 1.0
 
 
+@dataclass
+class TorrentFile:
+    """Single file inside a torrent (WebUI API /torrents/files)."""
+
+    name: str
+    size: int
+    progress: float
+    priority: int
+    index: int  # position in the files list = id for setFilePrio
+
+
 class QBittorrentClient:
     """qBittorrent Web API v2 client."""
 
@@ -246,6 +257,37 @@ class QBittorrentClient:
             if t.hash == torrent_hash:
                 return t
         return None
+
+    async def get_torrent_files(self, torrent_hash: str) -> list[TorrentFile]:
+        """List files inside a torrent (empty until metadata resolves)."""
+        response = await self._request(
+            "GET", "/api/v2/torrents/files", params={"hash": torrent_hash}
+        )
+        return [
+            TorrentFile(
+                name=str(item.get("name", "")),
+                size=int(item.get("size", 0)),
+                progress=float(item.get("progress", 0.0)),
+                priority=int(item.get("priority", 0)),
+                index=index,
+            )
+            for index, item in enumerate(response.json())
+        ]
+
+    async def set_file_priority(
+        self, torrent_hash: str, file_ids: list[int], priority: int
+    ) -> bool:
+        """Set download priority for torrent files (0 = skip, 1 = normal)."""
+        response = await self._request(
+            "POST",
+            "/api/v2/torrents/setFilePrio",
+            data={
+                "hash": torrent_hash,
+                "id": "|".join(str(file_id) for file_id in file_ids),
+                "priority": str(priority),
+            },
+        )
+        return response.text == "Ok."
 
     async def pause_torrent(self, torrent_hash: str) -> bool:
         """Pause torrent."""
