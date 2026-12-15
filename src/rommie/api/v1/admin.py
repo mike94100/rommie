@@ -182,7 +182,9 @@ async def get_stats(
     # Requests
     total_requests = await session.scalar(select(func.count(DownloadRequest.id)))
     pending_requests = await session.scalar(
-        select(func.count(DownloadRequest.id)).where(DownloadRequest.status == "PENDING")
+        select(func.count(DownloadRequest.id)).where(
+            DownloadRequest.status.in_(["PENDING", "AWAITING_SELECTION"])
+        )
     )
 
     # Downloads

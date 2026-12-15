@@ -245,6 +245,7 @@ async def _download_torrent_task_async(job_data: dict, task_id: str, task_self: 
                 raise Exception("Request has no associated source")
 
             registry = get_source_registry()
+            await registry.initialize(session)
             source = registry.get_source(request.source_id)
 
             if not isinstance(source, TorrentSource):

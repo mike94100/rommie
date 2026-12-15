@@ -12,6 +12,8 @@ from rommie.utils.crypto import (
     calculate_md5,
     calculate_sha1,
     calculate_sha256,
+    hashes_exactly_match,
+    normalized_hashes,
     verify_hashes,
 )
 
@@ -110,6 +112,41 @@ def test_hash_mismatch_error():
         assert "Hash verification failed" in str(exc_info.value)
         assert "md5" in exc_info.value.mismatches
     os.unlink(f.name)
+
+
+def test_normalized_hashes_lowercases_strips_drops_empties():
+    assert normalized_hashes({" MD5 ": " ABC ", "sha1": " ", "crc32": ""}) == {"md5": "abc"}
+    assert normalized_hashes(None) == {}
+    assert normalized_hashes({}) == {}
+
+
+def test_hashes_exactly_match_exact():
+    cand = {
+        "md5": "5eb63bbbe01eeed093cb22bb8f5acdc3",
+        "sha1": "2aae6c35c94fcfb415dbe95f408b9ce91ee846ed",
+    }
+    assert hashes_exactly_match(cand, dict(cand)) is True
+    # Superset on either side: all shared algos agree -> True.
+    assert hashes_exactly_match(cand, {"md5": cand["md5"]}) is True
+    assert hashes_exactly_match({"md5": cand["md5"]}, cand) is True
+
+
+def test_hashes_exactly_match_conflict_on_one_algo():
+    assert (
+        hashes_exactly_match({"md5": "aaa", "sha1": "bbb"}, {"md5": "aaa", "sha1": "CCC"}) is False
+    )
+
+
+def test_hashes_exactly_match_disjoint_or_empty():
+    assert hashes_exactly_match({"md5": "aaa"}, {"sha1": "aaa"}) is False
+    assert hashes_exactly_match({}, {"md5": "aaa"}) is False
+    assert hashes_exactly_match({"md5": "aaa"}, {}) is False
+    assert hashes_exactly_match({}, {}) is False
+
+
+def test_hashes_exactly_match_case_insensitive():
+    assert hashes_exactly_match({"MD5": "ABCDEF"}, {"md5": "abcdef"}) is True
+    assert hashes_exactly_match({" Sha1 ": " XYZ "}, {"SHA1": "xyz"}) is True
 
 
 if __name__ == "__main__":

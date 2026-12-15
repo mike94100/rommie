@@ -1,6 +1,7 @@
 """Minerva-archive.com torrent source."""
 
 import asyncio
+import json
 import re
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -19,10 +20,16 @@ from rommie.sources.torrent.qbittorrent import (
     TorrentInfo,
     TorrentState,
 )
+from rommie.utils.crypto import normalized_hashes
 from rommie.utils.logging import get_logger
 from rommie.utils.paths import validate_path
 
 logger = get_logger(__name__)
+
+_ROM_DATA_RE = re.compile(
+    r"<script\b[^>]*\bid\s*=\s*([\"'])rom-data\1[^>]*>(.*?)</script>",
+    flags=re.IGNORECASE | re.DOTALL,
+)
 
 _ROM_EXTENSIONS = (
     ".zip",
@@ -62,6 +69,7 @@ class MinervaSource(TorrentSource):
         self.save_path = self.config.get("qbittorrent_save_path", "/downloads/torrents")
         self._client: httpx.AsyncClient | None = None
         self._consoles_cache: list[str] | None = None
+        self._rom_details_cache: dict[str, dict[str, Any]] = {}
 
     @property
     def client(self) -> httpx.AsyncClient:
@@ -212,6 +220,7 @@ class MinervaSource(TorrentSource):
                     metadata={
                         "path": full_path,
                         "so_id": item.get("so_id"),
+                        "rom_id": item.get("id"),
                         "infohash": infohash_match.group(1).lower() if infohash_match else None,
                     },
                 )
@@ -228,6 +237,94 @@ class MinervaSource(TorrentSource):
             ]
 
         results.sort(key=lambda r: _result_sort_key(r, game_name))
+        return results
+
+    async def get_rom_details(self, rom_id: Any) -> dict[str, Any] | None:
+        """Fetch the Minerva detail page and parse its ``rom-data`` JSON.
+
+        The search API items carry only {id, full_path, magnet, so_id}; the
+        detail page embeds hashes/size for the ROM itself (inner file) in
+        ``<script id="rom-data" type="application/json">``. Successes are
+        cached per instance (keyed by ``str(rom_id)``); failures are not
+        cached. One 429/503 retry after 1s, mirroring search. Returns None
+        on any failure.
+        """
+        cache: dict[str, dict[str, Any]] = getattr(self, "_rom_details_cache", None) or {}
+        self._rom_details_cache = cache
+        cache_key = str(rom_id)
+        if cache_key in cache:
+            return cache[cache_key]
+
+        url = f"{self.base_url.rstrip('/')}/rom"
+        for attempt in range(2):
+            try:
+                response = await self.client.get(url, params={"id": rom_id}, timeout=10.0)
+                if response.status_code in (429, 503) and attempt == 0:
+                    await asyncio.sleep(1)
+                    continue
+                response.raise_for_status()
+                match = _ROM_DATA_RE.search(response.text)
+                if not match:
+                    logger.warning("Minerva rom-data script not found", rom_id=str(rom_id))
+                    return None
+                try:
+                    parsed = json.loads(match.group(2).strip())
+                except ValueError as e:
+                    logger.warning(
+                        "Minerva rom-data JSON malformed", rom_id=str(rom_id), error=str(e)
+                    )
+                    return None
+                if not isinstance(parsed, dict):
+                    logger.warning("Minerva rom-data is not an object", rom_id=str(rom_id))
+                    return None
+                cache[cache_key] = parsed
+                return parsed
+            except Exception as e:
+                logger.warning("Minerva rom details fetch failed", rom_id=str(rom_id), error=str(e))
+                return None
+        return None
+
+    async def enrich_candidate_hashes(
+        self, results: list[SearchResult], *, limit: int = 10
+    ) -> list[SearchResult]:
+        """Fill hashes/file_size/metadata from detail pages (bounded).
+
+        Only the first ``limit`` results (in given order) that have a
+        metadata ``rom_id`` and empty hashes are fetched. Failures leave
+        hashes={}. Mutates results in place and returns the same list.
+        search() itself never calls this (keeps UI search fast).
+        """
+        remaining = limit
+        for result in results:
+            if remaining <= 0:
+                break
+            if result.hashes:
+                continue
+            metadata = result.metadata or {}
+            rom_id = metadata.get("rom_id")
+            if rom_id is None:
+                continue
+            remaining -= 1
+            details = await self.get_rom_details(rom_id)
+            if not details:
+                continue
+            detail_hashes = {
+                algo: str(details[algo])
+                for algo in ("crc32", "md5", "sha1", "sha256")
+                if details.get(algo)
+            }
+            result.hashes = normalized_hashes(detail_hashes)
+            size = details.get("size")
+            if isinstance(size, int) and not isinstance(size, bool):
+                result.file_size = size
+            if result.metadata is None:
+                result.metadata = {}
+            # Merge scalar detail region/file_name/console; never touch
+            # path/so_id/infohash/rom_id already on the result.
+            for key in ("region", "file_name", "console"):
+                value = details.get(key)
+                if isinstance(value, (str, int, float, bool)):
+                    result.metadata[key] = value
         return results
 
     @staticmethod

@@ -79,3 +79,25 @@ def test_plan_without_dat_naming_still_lands_under_console():
     plan = build_download_plan(_request(), _result(), "http", settings=_settings(enabled=False))
     assert "/NES/" in plan.destination_path
     assert plan.destination_path.endswith(".nes")
+
+
+def test_plan_expected_hashes_override_merges_request_and_candidate():
+    plan = build_download_plan(
+        _request(game_hashes={"md5": "REQMD5", "sha1": "same"}),
+        _result(hashes={"sha1": "SAME", "crc32": "CANDCRC"}),
+        "http",
+        settings=_settings(),
+        expected_hashes_override={"md5": "REQMD5", "sha1": "same", "crc32": "CANDCRC"},
+    )
+    assert plan.expected_hashes == {"md5": "reqmd5", "sha1": "same", "crc32": "candcrc"}
+
+
+def test_plan_override_empty_still_fails_closed():
+    with pytest.raises(ValueError, match="No expected hashes"):
+        build_download_plan(
+            _request(),
+            _result(),
+            "http",
+            settings=_settings(),
+            expected_hashes_override={},
+        )

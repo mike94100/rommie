@@ -111,6 +111,32 @@ def calculate_hashes(
     return results
 
 
+def normalized_hashes(hashes: dict[str, str] | None) -> dict[str, str]:
+    """Lowercase algorithm + value, strip whitespace, drop empty values."""
+    return {
+        str(algo).strip().lower(): str(value).strip().lower()
+        for algo, value in (hashes or {}).items()
+        if value is not None and str(value).strip() and str(algo).strip()
+    }
+
+
+def hashes_exactly_match(candidate: dict[str, str], expected: dict[str, str]) -> bool:
+    """True iff both sides non-empty, share ≥1 algorithm, and ALL shared algos agree.
+
+    "Exactly" is over the shared algorithms only: a candidate/expected pair
+    with disjoint algorithm sets never matches (no shared proof), and any
+    conflict on a shared algorithm rejects the candidate.
+    """
+    cand = normalized_hashes(candidate)
+    exp = normalized_hashes(expected)
+    if not cand or not exp:
+        return False
+    shared = set(cand) & set(exp)
+    if not shared:
+        return False
+    return all(cand[algo] == exp[algo] for algo in shared)
+
+
 def verify_hashes(
     file_path: str | Path,
     expected_hashes: dict[str, str],

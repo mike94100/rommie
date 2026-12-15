@@ -22,7 +22,7 @@ from rommie.models.seed_attempt import SeedAttempt
 from rommie.sources.registry import get_source_registry
 from rommie.sources.torrent.minerva import MinervaSource
 from rommie.sources.torrent.qbittorrent import TorrentFile
-from rommie.utils.crypto import calculate_hashes
+from rommie.utils.crypto import calculate_hashes, hashes_exactly_match
 from rommie.utils.logging import get_logger
 from rommie.utils.paths import validate_path
 
@@ -148,7 +148,14 @@ async def _run_seed_attempt(attempt_id: UUID) -> dict:
     results = await source.search(game_name, game_console, expected)
     if not results:
         return await _fail_attempt(attempt_id, "no Minerva candidates found")
-    result = results[0]
+    try:
+        await source.enrich_candidate_hashes(results, limit=5)
+    except Exception as e:
+        logger.warning("Seed candidate enrichment failed", error=str(e))
+    result = next(
+        (item for item in results if hashes_exactly_match(item.hashes, expected)),
+        results[0],
+    )
     magnet = result.download_url
     infohash = str((result.metadata or {}).get("infohash") or "").lower() or (
         _infohash_from_magnet(magnet)

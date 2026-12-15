@@ -19,6 +19,7 @@ const STATUS_OPTIONS: Array<{ value: string; label: string }> = [
   { value: '', label: 'All Status' },
   { value: 'PENDING', label: 'Pending' },
   { value: 'APPROVED', label: 'Approved' },
+  { value: 'AWAITING_SELECTION', label: 'Awaiting selection' },
   { value: 'DENIED', label: 'Denied' },
   { value: 'DOWNLOADING', label: 'Downloading' },
   { value: 'COMPLETED', label: 'Completed' },

@@ -2,9 +2,9 @@
 
 import uuid
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Text, text
 from sqlalchemy import Enum as SQLEnum
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -87,6 +87,7 @@ class DownloadRequest(Base):
         SQLEnum(
             "PENDING",
             "APPROVED",
+            "AWAITING_SELECTION",
             "DENIED",
             "DOWNLOADING",
             "COMPLETED",
@@ -96,6 +97,9 @@ class DownloadRequest(Base):
         default="PENDING",
         nullable=False,
         index=True,
+    )
+    candidates: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb"), nullable=False
     )
     priority: Mapped[int] = mapped_column(Integer, default=5, nullable=False)
     requested_at: Mapped[datetime] = mapped_column(
