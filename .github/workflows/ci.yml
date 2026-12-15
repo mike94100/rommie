@@ -42,7 +42,9 @@ jobs:
           cache: poetry
 
       - name: Install dependencies
-        run: poetry install --extras dev --no-interaction
+        run: |
+          poetry check --lock
+          poetry install --extras dev --no-interaction
 
       - name: Run Ruff (lint)
         run: poetry run ruff check src/ tests/
@@ -99,7 +101,9 @@ jobs:
           cache: poetry
 
       - name: Install dependencies
-        run: poetry install --extras dev --no-interaction
+        run: |
+          poetry check --lock
+          poetry install --extras dev --no-interaction
 
       - name: Run unit tests
         run: poetry run pytest tests/unit -v --tb=short --cov=src/rommie --cov-report=xml --cov-report=term-missing
@@ -169,7 +173,9 @@ jobs:
           cache: poetry
 
       - name: Install dependencies
-        run: poetry install --extras dev --no-interaction
+        run: |
+          poetry check --lock
+          poetry install --extras dev --no-interaction
 
       - name: Wait for services
         run: |
@@ -309,7 +315,9 @@ jobs:
           cache: poetry
 
       - name: Install backend dependencies
-        run: poetry install --extras dev --no-interaction
+        run: |
+          poetry check --lock
+          poetry install --extras dev --no-interaction
 
       # pnpm must be on PATH before setup-node runs, because the
       # `cache: "pnpm"` support shells out to `pnpm store path` to
