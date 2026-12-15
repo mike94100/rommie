@@ -2274,10 +2274,9 @@ typing-extensions = ">=4.5.0"
 name = "packaging"
 version = "26.4"
 description = "Core utilities for Python packages"
-optional = true
+optional = false
 python-versions = ">=3.10"
 groups = ["main"]
-markers = "extra == \"dev\" or extra == \"docs\""
 files = [
     {file = "packaging-26.4-py3-none-any.whl", hash = "sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2"},
     {file = "packaging-26.4.tar.gz", hash = "sha256:c4b671c41ddb9bf26e543c37723610d28fb6bf7affc4da17cf048d419d2c062a"},
@@ -4356,4 +4355,4 @@ docs = ["mkdocs", "mkdocs-material", "mkdocstrings"]
 [metadata]
 lock-version = "2.1"
 python-versions = ">=3.12,<4.0"
-content-hash = "1c5920cd49d30c847501ec2465657d83ed4920ea7a0630bb2fb6b3588076d697"
+content-hash = "e300904217b6e8f64e3e689b9f0a7340a87996c00471a076298434b03d7273b8"

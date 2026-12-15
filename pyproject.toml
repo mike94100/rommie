@@ -43,6 +43,7 @@ dependencies = [
     "prometheus-fastapi-instrumentator>=7.0.0",
     "sse-starlette>=2.1.0",
     "joserfc (>=1.8.0)",
+    "packaging (>=24.0)",
 ]
 
 [project.optional-dependencies]
