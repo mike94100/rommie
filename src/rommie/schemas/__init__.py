@@ -27,9 +27,11 @@ from rommie.schemas.public import (
     PublicConfigResponse,
 )
 from rommie.schemas.requests import (
+    RequestCandidate,
     RequestCreate,
     RequestListResponse,
     RequestResponse,
+    RequestSelectCandidate,
     RequestUpdate,
 )
 from rommie.schemas.search import SearchResponse
@@ -61,6 +63,8 @@ __all__ = [
     "RequestUpdate",
     "RequestResponse",
     "RequestListResponse",
+    "RequestCandidate",
+    "RequestSelectCandidate",
     # Downloads
     "DownloadJobResponse",
     "DownloadProgressResponse",

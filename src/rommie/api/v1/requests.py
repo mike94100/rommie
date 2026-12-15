@@ -1,9 +1,11 @@
 """Download Request API endpoints."""
 
+from typing import Any, cast
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from rommie.auth.middleware import require_admin, require_auth
@@ -15,8 +17,11 @@ from rommie.schemas.requests import (
     RequestCreate,
     RequestListResponse,
     RequestResponse,
+    RequestSelectCandidate,
     RequestUpdate,
 )
+from rommie.sources.registry import SearchResult, get_source_registry
+from rommie.utils.crypto import normalized_hashes
 from rommie.utils.logging import get_logger
 
 logger = get_logger(__name__)
@@ -148,18 +153,54 @@ async def update_request(
 
     previous_status = download_request.status
 
-    # Update fields
-    if request_update.status:
-        download_request.status = request_update.status
-        if request_update.status == "APPROVED" or request_update.status == "DENIED":
-            download_request.approved_at = func.now()
-            download_request.approved_by = user_data[0].id
+    # Atomic approve claim: only the caller that flips status != APPROVED
+    # to APPROVED may enqueue. Concurrent/duplicate approves that lose the
+    # race return current state without a second enqueue.
+    approve_claimed = False
+    claim_lost = False
+    if request_update.status == "APPROVED" and previous_status != "APPROVED":
+        claim_values: dict = {
+            "status": "APPROVED",
+            "approved_at": func.now(),
+            "approved_by": user_data[0].id,
+        }
+        if request_update.priority:
+            claim_values["priority"] = request_update.priority
+        claim_result = cast(
+            CursorResult[Any],
+            await session.execute(
+                update(DownloadRequest)
+                .where(
+                    DownloadRequest.id == request_id,
+                    DownloadRequest.status != "APPROVED",
+                )
+                .values(**claim_values)
+            ),
+        )
+        await session.commit()
+        if claim_result.rowcount == 0:
+            claim_lost = True
+        else:
+            approve_claimed = True
+        await session.refresh(download_request)
+    else:
+        # Update fields
+        if request_update.status:
+            download_request.status = request_update.status
+            if request_update.status == "APPROVED" or request_update.status == "DENIED":
+                download_request.approved_at = func.now()
+                download_request.approved_by = user_data[0].id
+            if request_update.status == "DENIED":
+                download_request.candidates = []
 
-    if request_update.priority:
-        download_request.priority = request_update.priority
+        if request_update.priority:
+            download_request.priority = request_update.priority
 
-    await session.commit()
-    await session.refresh(download_request)
+        await session.commit()
+        await session.refresh(download_request)
+
+    if claim_lost:
+        return RequestResponse.model_validate(download_request)
 
     # Notify the requester of the decision (best-effort, as on create).
     try:
@@ -174,7 +215,7 @@ async def update_request(
     # Approval transition: create the download job and enqueue it. Failures
     # are recorded as a FAILED job (see enqueue_approved_request) and must
     # not fail the admin's update.
-    if request_update.status == "APPROVED" and previous_status != "APPROVED":
+    if approve_claimed:
         try:
             await enqueue_approved_request(session, download_request)
             await session.refresh(download_request)
@@ -185,4 +226,118 @@ async def update_request(
                 error=str(e),
             )
 
+    return RequestResponse.model_validate(download_request)
+
+
+@router.post(
+    "/{request_id}/select-candidate",
+    response_model=RequestResponse,
+    summary="Select a parked candidate and enqueue its download (admin)",
+)
+async def select_candidate(
+    request_id: UUID,
+    selection: RequestSelectCandidate,
+    user_data: tuple = Depends(require_admin),
+    session: AsyncSession = Depends(get_db_session),
+) -> RequestResponse:
+    """Manually choose a candidate for an AWAITING_SELECTION request."""
+    admin_user = user_data[0]
+
+    result = await session.execute(select(DownloadRequest).where(DownloadRequest.id == request_id))
+    download_request = result.scalar_one_or_none()
+
+    if not download_request:
+        raise HTTPException(status_code=404, detail="Request not found")
+
+    if download_request.status != "AWAITING_SELECTION":
+        raise HTTPException(
+            status_code=409,
+            detail="Request is not awaiting candidate selection",
+        )
+
+    # Candidate list is immutable while parked, so index/hash/source checks
+    # are safe pre-claim; the atomic claim below is what prevents
+    # double-enqueue when two admins race.
+    candidates = download_request.candidates or []
+    if selection.candidate_index >= len(candidates):
+        raise HTTPException(status_code=409, detail="Candidate index out of range")
+
+    candidate = candidates[selection.candidate_index]
+
+    registry = get_source_registry()
+    await registry.initialize(session)
+    candidate_source_id = str(candidate.get("source_id") or "")
+    source = registry.get_source(candidate_source_id)
+    if source is None or not source.enabled:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Source {candidate_source_id} is not enabled or not found",
+        )
+
+    candidate_hashes = normalized_hashes(candidate.get("hashes") or {})
+    derivable_hashes = candidate_hashes or normalized_hashes(download_request.game_hashes or {})
+    if not derivable_hashes:
+        raise HTTPException(
+            status_code=409,
+            detail="Selected candidate has no verification hashes and the request has none",
+        )
+
+    file_size = candidate.get("file_size")
+    search_result = SearchResult(
+        source_id=candidate_source_id,
+        game_name=str(candidate.get("game_name") or download_request.game_name),
+        game_console=str(candidate.get("game_console") or download_request.game_console),
+        download_url=str(candidate.get("download_url") or ""),
+        hashes=candidate_hashes,
+        file_size=file_size if isinstance(file_size, int) else None,
+        metadata=dict(candidate.get("metadata") or {}),
+    )
+
+    # Atomic claim — preserves candidates; they are cleared by
+    # _enqueue_plan only after a successful broker publish.
+    claim_result = cast(
+        CursorResult[Any],
+        await session.execute(
+            update(DownloadRequest)
+            .where(
+                DownloadRequest.id == request_id,
+                DownloadRequest.status == "AWAITING_SELECTION",
+            )
+            .values(
+                status="APPROVED",
+                source_id=candidate_source_id,
+                approved_at=func.now(),
+                approved_by=admin_user.id,
+            )
+        ),
+    )
+    await session.commit()
+    if claim_result.rowcount == 0:
+        raise HTTPException(
+            status_code=409,
+            detail="Request is not awaiting candidate selection",
+        )
+    await session.refresh(download_request)
+
+    job = await enqueue_approved_request(session, download_request, preselected=search_result)
+    if job is None or job.status == "FAILED":
+        # Publish/resolution failed: restore the parked state (candidates
+        # intact) so an admin can retry selection.
+        download_request.status = "AWAITING_SELECTION"
+        await session.commit()
+        await session.refresh(download_request)
+        detail = (job.error_message if job is not None else None) or (
+            "Failed to enqueue download for selected candidate"
+        )
+        raise HTTPException(status_code=502, detail=detail)
+
+    # Notify the requester of the approval (best-effort, as on PATCH).
+    try:
+        await NotificationManager().notify_request_approved(
+            download_request.id, download_request.user_id
+        )
+    except Exception as e:
+        logger.warning("Failed to queue request-approval notification", error=str(e))
+
+    await session.refresh(download_request)
     return RequestResponse.model_validate(download_request)

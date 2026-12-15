@@ -1,5 +1,6 @@
 """Download queue management."""
 
+import asyncio
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -12,6 +13,7 @@ from rommie.config import Settings, get_settings
 from rommie.dat_naming import enforce_dat_name, get_dat_source_for_console
 from rommie.models.download import DownloadJob, DownloadRequest
 from rommie.sources.registry import BaseSource, SearchResult, get_source_registry
+from rommie.utils.crypto import hashes_exactly_match, normalized_hashes
 from rommie.utils.logging import get_logger
 from rommie.utils.paths import sanitize_filename, validate_path
 
@@ -73,10 +75,36 @@ class DownloadQueue:
 
 def _non_empty_hashes(hashes: dict[str, str] | None) -> dict[str, str]:
     """Lowercased algo -> hash, dropping empty/blank values."""
+    return normalized_hashes(hashes)
+
+
+_CANDIDATE_METADATA_KEYS = ("path", "so_id", "infohash", "rom_id", "region", "file_name", "console")
+
+
+def _json_safe_metadata(metadata: dict[str, Any] | None) -> dict[str, Any]:
+    """Keep only candidate-relevant metadata keys with JSON-safe values."""
+    safe: dict[str, Any] = {}
+    for key in _CANDIDATE_METADATA_KEYS:
+        if not metadata or key not in metadata:
+            continue
+        value = metadata[key]
+        if value is None or isinstance(value, (str, int, float, bool)):
+            safe[key] = value
+        else:
+            safe[key] = str(value)
+    return safe
+
+
+def _candidate_dict(source: BaseSource, result: SearchResult) -> dict[str, Any]:
     return {
-        str(algo).lower(): str(value).strip().lower()
-        for algo, value in (hashes or {}).items()
-        if value and str(value).strip()
+        "source_id": result.source_id or source.source_id,
+        "source_type": source.source_type,
+        "game_name": result.game_name,
+        "game_console": result.game_console,
+        "download_url": result.download_url,
+        "hashes": normalized_hashes(result.hashes),
+        "file_size": result.file_size,
+        "metadata": _json_safe_metadata(result.metadata),
     }
 
 
@@ -99,20 +127,25 @@ def build_download_plan(
     *,
     url: str | None = None,
     settings: Settings | None = None,
+    expected_hashes_override: dict[str, str] | None = None,
 ) -> DownloadPlan:
     """Build the download plan for one source search result.
 
-    Hashes come from the source result, falling back to the request's
-    hashes; with neither, raises ValueError (fail fast — unverified files
-    must never be placed). Destination is DAT-named under
-    ``<library>/<console>/`` and validated against the library/staging bases.
+    Hashes come from ``expected_hashes_override`` when given (auto exact-match
+    path passes the merge of request+candidate hashes), else from the source
+    result, falling back to the request's hashes; with none, raises ValueError
+    (fail fast — unverified files must never be placed). Destination is
+    DAT-named under ``<library>/<console>/`` and validated.
     """
     settings = settings or get_settings()
     download_url = url or result.download_url
     if not download_url:
         raise ValueError("Source result has no download URL")
 
-    expected_hashes = _non_empty_hashes(result.hashes) or _non_empty_hashes(request.game_hashes)
+    if expected_hashes_override is not None:
+        expected_hashes = _non_empty_hashes(expected_hashes_override)
+    else:
+        expected_hashes = _non_empty_hashes(result.hashes) or _non_empty_hashes(request.game_hashes)
     if not expected_hashes:
         raise ValueError(
             "No expected hashes available from source result or request; "
@@ -155,71 +188,52 @@ def build_download_plan(
     )
 
 
-async def enqueue_approved_request(session: AsyncSession, request: DownloadRequest) -> DownloadJob:
-    """Create a DownloadJob for a newly approved request and enqueue it.
+async def _create_failed_job(
+    session: AsyncSession,
+    request: DownloadRequest,
+    settings: Settings,
+    *,
+    source_type: str,
+    error_message: str,
+) -> DownloadJob:
+    """Persist a FAILED job row for a resolution/enqueue failure.
 
-    Resolution failures (no enabled source, source has no result, no
-    hashes, broker unavailable) still produce a FAILED job row so admins
-    can see why nothing is downloading; they never raise to the caller.
+    Does not manage request.status/candidates — callers own the request
+    lifecycle (e.g. park in AWAITING_SELECTION after recording the failure),
+    so a parked request is never stranded by this helper's commit.
     """
-    settings = get_settings()
-    registry = get_source_registry()
-    await registry.initialize(session)
+    job = DownloadJob(
+        request_id=request.id,
+        source=source_type,
+        url="",
+        destination_path=str(Path(settings.romm.library_path)),
+        staging_path=str(Path(settings.downloads.staging_path) / str(request.id)),
+        status="FAILED",
+        expected_hashes=_non_empty_hashes(request.game_hashes),
+        error_message=error_message,
+    )
+    session.add(job)
+    await session.commit()
+    await session.refresh(job)
+    return job
 
-    candidates: list[BaseSource] = []
-    if request.source_id:
-        requested = registry.get_source(request.source_id)
-        if requested is not None and requested.enabled:
-            candidates = [requested]
-    else:
-        candidates = registry.get_enabled_sources()
 
-    plan: DownloadPlan | None = None
-    chosen_source_id = request.source_id or ""
-    last_error = ""
-    for candidate in candidates:
-        try:
-            results = await candidate.search(
-                request.game_name,
-                request.game_console,
-                request.game_hashes or {},
-            )
-            result = next((item for item in results if item.download_url), None)
-            if result is None:
-                last_error = f"Source {candidate.source_id} returned no downloadable result"
-                continue
-            resolved_url = await candidate.get_download_url(result)
-            plan = build_download_plan(
-                request, result, candidate.source_type, url=resolved_url, settings=settings
-            )
-            chosen_source_id = candidate.source_id
-            break
-        except Exception as e:
-            last_error = str(e)
-            logger.warning(
-                "Source could not resolve a download",
-                source_id=candidate.source_id,
-                request_id=str(request.id),
-                error=str(e),
-            )
-            continue
+async def _enqueue_plan(
+    session: AsyncSession,
+    request: DownloadRequest,
+    plan: DownloadPlan,
+    chosen_source_id: str,
+) -> DownloadJob:
+    """Shared tail: QUEUED job row + Celery send + celery_task_id recording.
 
-    staging_fallback = str(Path(settings.downloads.staging_path) / str(request.id))
-    if plan is None:
-        job = DownloadJob(
-            request_id=request.id,
-            source=candidates[0].source_type if candidates else "http",
-            url="",
-            destination_path=str(Path(settings.romm.library_path)),
-            staging_path=staging_fallback,
-            status="FAILED",
-            expected_hashes=_non_empty_hashes(request.game_hashes),
-            error_message=last_error or "No enabled download source is configured",
-        )
-        session.add(job)
-        await session.commit()
-        await session.refresh(job)
-        return job
+    ``request.source_id`` is committed BEFORE the broker publish (the
+    torrent task resolves its source via request.source_id, and may start
+    before this process commits again). Parked ``candidates`` are cleared
+    ONLY after a successful publish, with the celery_task_id commit — on
+    broker failure they stay intact for retry/manual selection.
+    """
+    if chosen_source_id:
+        request.source_id = chosen_source_id
 
     job = DownloadJob(
         request_id=request.id,
@@ -234,10 +248,6 @@ async def enqueue_approved_request(session: AsyncSession, request: DownloadReque
     session.add(job)
     await session.commit()
     await session.refresh(job)
-
-    # The torrent task resolves its source via request.source_id.
-    if chosen_source_id:
-        request.source_id = chosen_source_id
 
     queue = DownloadQueue()
     job_data = DownloadJobData(
@@ -262,6 +272,216 @@ async def enqueue_approved_request(session: AsyncSession, request: DownloadReque
         return job
 
     request.celery_task_id = task_id
+    request.candidates = []
     await session.commit()
     await session.refresh(job)
     return job
+
+
+async def enqueue_approved_request(
+    session: AsyncSession,
+    request: DownloadRequest,
+    *,
+    preselected: SearchResult | None = None,
+) -> DownloadJob | None:
+    """Enqueue a download for an approved request, or park it for selection.
+
+    Automatic election (no ``preselected``): gather up to 5 downloadable
+    results per eligible source, enrich Minerva hashless candidates via
+    detail pages (≤10 fetches total), and auto-enqueue ONLY the first
+    candidate whose hashes exactly match the request's expected hashes.
+    If none matches but candidates exist, the request is parked in
+    ``AWAITING_SELECTION`` with the candidates stored (≤10) and None is
+    returned. Exact matches that all fail to resolve are likewise parked,
+    after recording a FAILED job row for visibility. If no candidates
+    exist at all, a FAILED job is recorded (pre-C1 behaviour). Resolution
+    failures never raise to the caller.
+
+    Preselected path: the given result (manually chosen by an admin via
+    select-candidate) is enqueued directly and is NOT re-gated on exact
+    hash match.
+    """
+    settings = get_settings()
+    registry = get_source_registry()
+    await registry.initialize(session)
+
+    # --- Preselected (manual selection) ---------------------------------
+    if preselected is not None:
+        source = registry.get_source(preselected.source_id)
+        if source is None or not source.enabled:
+            logger.warning(
+                "Preselected source unavailable",
+                source_id=preselected.source_id,
+                request_id=str(request.id),
+            )
+            return await _create_failed_job(
+                session,
+                request,
+                settings,
+                source_type=source.source_type if source is not None else "http",
+                error_message=(
+                    f"Source {preselected.source_id} is not enabled or not found; "
+                    "cannot enqueue selected candidate"
+                ),
+            )
+        try:
+            resolved_url = await source.get_download_url(preselected)
+            plan = build_download_plan(
+                request, preselected, source.source_type, url=resolved_url, settings=settings
+            )
+        except Exception as e:
+            logger.warning(
+                "Source could not resolve a download",
+                source_id=source.source_id,
+                request_id=str(request.id),
+                error=str(e),
+            )
+            return await _create_failed_job(
+                session,
+                request,
+                settings,
+                source_type=source.source_type,
+                error_message=str(e) or f"Source {source.source_id} could not resolve a download",
+            )
+        return await _enqueue_plan(session, request, plan, source.source_id)
+
+    # --- Automatic election ----------------------------------------------
+    sources: list[BaseSource] = []
+    if request.source_id:
+        requested = registry.get_source(request.source_id)
+        if requested is not None and requested.enabled:
+            sources = [requested]
+    else:
+        sources = registry.get_enabled_sources()
+
+    flat: list[tuple[BaseSource, SearchResult]] = []
+    last_error = ""
+    for candidate in sources:
+        try:
+            results = await candidate.search(
+                request.game_name,
+                request.game_console,
+                request.game_hashes or {},
+            )
+        except Exception as e:
+            last_error = str(e)
+            logger.warning(
+                "Source could not resolve a download",
+                source_id=candidate.source_id,
+                request_id=str(request.id),
+                error=str(e),
+            )
+            continue
+        kept = [item for item in results if item.download_url][:5]
+        if not kept:
+            last_error = f"Source {candidate.source_id} returned no downloadable result"
+            continue
+        flat.extend((candidate, item) for item in kept)
+
+    # Enrich Minerva candidates (detail pages carry ROM hashes); at most
+    # 10 hashless detail fetches across the whole flat list, bounded to
+    # 90s total (enrichment mutates in place, so partial progress persists).
+    from rommie.sources.torrent.minerva import MinervaSource
+
+    async def _enrich_minerva() -> None:
+        budget = 10
+        for candidate in sources:
+            if budget <= 0:
+                break
+            if not isinstance(candidate, MinervaSource):
+                continue
+            own = [item for src, item in flat if src is candidate]
+            fetchable = sum(
+                1
+                for item in own
+                if not item.hashes and (item.metadata or {}).get("rom_id") is not None
+            )
+            if fetchable == 0:
+                continue
+            try:
+                await candidate.enrich_candidate_hashes(own, limit=budget)
+            except Exception as e:  # enrich swallows per-item failures; belt-and-suspenders
+                logger.warning(
+                    "Minerva candidate enrichment failed",
+                    source_id=candidate.source_id,
+                    request_id=str(request.id),
+                    error=str(e),
+                )
+            budget -= min(fetchable, budget)
+
+    try:
+        await asyncio.wait_for(_enrich_minerva(), timeout=90)
+    except TimeoutError:
+        logger.warning(
+            "Minerva candidate enrichment timed out; proceeding with partial hashes",
+            request_id=str(request.id),
+        )
+
+    expected = request.game_hashes or {}
+    exact_matches = [
+        (src, item) for src, item in flat if hashes_exactly_match(item.hashes, expected)
+    ]
+    for candidate, result in exact_matches:
+        try:
+            resolved_url = await candidate.get_download_url(result)
+            # Shared algos agree by election; merge both sides so every
+            # available algorithm is verified by the download task.
+            plan = build_download_plan(
+                request,
+                result,
+                candidate.source_type,
+                url=resolved_url,
+                settings=settings,
+                expected_hashes_override={**(request.game_hashes or {}), **result.hashes},
+            )
+        except Exception as e:
+            last_error = str(e)
+            logger.warning(
+                "Source could not resolve a download",
+                source_id=candidate.source_id,
+                request_id=str(request.id),
+                error=str(e),
+            )
+            continue
+        return await _enqueue_plan(session, request, plan, candidate.source_id)
+
+    if exact_matches:
+        # Exact candidates existed but none could be resolved into a plan:
+        # record the failure visibly (FAILED job), then park for manual
+        # selection so an admin can retry after fixing config/source.
+        await _create_failed_job(
+            session,
+            request,
+            settings,
+            source_type=sources[0].source_type if sources else "http",
+            error_message=last_error or "Source could not resolve a download",
+        )
+        request.candidates = [_candidate_dict(src, item) for src, item in flat[:10]]
+        request.status = "AWAITING_SELECTION"
+        await session.commit()
+        logger.info(
+            "Request parked awaiting candidate selection after resolution failures",
+            request_id=str(request.id),
+            candidates=len(request.candidates),
+        )
+        return None
+
+    if not flat:
+        return await _create_failed_job(
+            session,
+            request,
+            settings,
+            source_type=sources[0].source_type if sources else "http",
+            error_message=last_error or "No enabled download source is configured",
+        )
+
+    # No exact match: park with candidates for manual admin selection.
+    request.candidates = [_candidate_dict(src, item) for src, item in flat[:10]]
+    request.status = "AWAITING_SELECTION"
+    await session.commit()
+    logger.info(
+        "Request parked awaiting candidate selection",
+        request_id=str(request.id),
+        candidates=len(request.candidates),
+    )
+    return None

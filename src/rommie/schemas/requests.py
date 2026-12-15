@@ -1,7 +1,7 @@
 """Download Request API schemas."""
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -32,6 +32,29 @@ class RequestUpdate(BaseModel):
     admin_notes: str | None = None
 
 
+class RequestCandidate(BaseModel):
+    """A parked download candidate awaiting manual admin selection."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    source_id: str
+    source_type: str
+    game_name: str
+    game_console: str
+    download_url: str
+    hashes: dict[str, str] = Field(default_factory=dict)
+    file_size: int | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class RequestSelectCandidate(BaseModel):
+    """Admin selection of a parked candidate."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    candidate_index: int = Field(..., ge=0)
+
+
 class RequestResponse(BaseModel):
     """Download request response."""
 
@@ -46,6 +69,7 @@ class RequestResponse(BaseModel):
     source_id: str | None
     source_url: str | None
     status: str
+    candidates: list[RequestCandidate] = Field(default_factory=list)
     priority: int
     requested_at: datetime
     approved_at: datetime | None
