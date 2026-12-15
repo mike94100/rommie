@@ -67,6 +67,58 @@ def test_missing_nonce_rejected_when_expected():
         )
 
 
+def test_missing_exp_rejected():
+    claims = _claims()
+    del claims["exp"]
+    with pytest.raises(ValueError, match="exp"):
+        _check_id_token_claims(claims, issuer=ISSUER, client_id=CLIENT_ID, now=NOW)
+
+
+@pytest.mark.parametrize("bad_exp", ["not-a-number", ["not", "int"], True])
+def test_non_int_exp_rejected(bad_exp):
+    with pytest.raises(ValueError, match="exp"):
+        _check_id_token_claims(_claims(exp=bad_exp), issuer=ISSUER, client_id=CLIENT_ID, now=NOW)
+
+
+def test_future_nbf_rejected():
+    with pytest.raises(ValueError, match="not yet valid"):
+        _check_id_token_claims(_claims(nbf=NOW + 3600), issuer=ISSUER, client_id=CLIENT_ID, now=NOW)
+
+
+def test_past_nbf_passes():
+    _check_id_token_claims(_claims(nbf=NOW - 3600), issuer=ISSUER, client_id=CLIENT_ID, now=NOW)
+
+
+def test_numeric_string_exp_rejected():
+    with pytest.raises(ValueError, match="exp"):
+        _check_id_token_claims(
+            _claims(exp=str(NOW + 3600)), issuer=ISSUER, client_id=CLIENT_ID, now=NOW
+        )
+
+
+def test_float_exp_in_future_passes():
+    _check_id_token_claims(_claims(exp=NOW + 3600.5), issuer=ISSUER, client_id=CLIENT_ID, now=NOW)
+
+
+def test_null_nbf_rejected():
+    with pytest.raises(ValueError, match="nbf"):
+        _check_id_token_claims(_claims(nbf=None), issuer=ISSUER, client_id=CLIENT_ID, now=NOW)
+
+
+def test_future_iat_rejected():
+    with pytest.raises(ValueError, match="iat"):
+        _check_id_token_claims(_claims(iat=NOW + 3600), issuer=ISSUER, client_id=CLIENT_ID, now=NOW)
+
+
+def test_garbage_iat_rejected():
+    with pytest.raises(ValueError, match="iat"):
+        _check_id_token_claims(_claims(iat="soon"), issuer=ISSUER, client_id=CLIENT_ID, now=NOW)
+
+
+def test_past_iat_passes():
+    _check_id_token_claims(_claims(iat=NOW - 3600), issuer=ISSUER, client_id=CLIENT_ID, now=NOW)
+
+
 def test_nonce_ignored_when_not_expected():
     # Legacy sessions stored before nonce support: no nonce in token is OK.
     claims = _claims()

@@ -23,11 +23,12 @@ RUN curl -sSL https://install.python-poetry.org | python3 -
 ENV PATH="/opt/poetry/bin:$PATH"
 WORKDIR /app
 
-# Copy dependency files
-COPY pyproject.toml poetry.lock ./
+# Copy dependency files (README.md included so `poetry check` validates
+# the declared readme path; the lock check fails the build on stale locks)
+COPY pyproject.toml poetry.lock README.md ./
 
 # Install dependencies (without the project itself)
-RUN poetry install --only=main --no-root --no-interaction
+RUN poetry check --lock && poetry install --only=main --no-root --no-interaction
 
 # ============================================================
 # Web Build Stage (SPA served by the API in production)

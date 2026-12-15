@@ -2,15 +2,28 @@
 
 import base64
 import hashlib
+import math
 import secrets
 import time
 from typing import Any, cast
 from urllib.parse import urlencode
 
 import httpx
-from authlib.jose import JsonWebKey, jwt
+from joserfc import jwk, jwt
+from joserfc.errors import MissingKeyError
+from joserfc.jwk import KeySetSerialization
 
 from rommie.config import Settings, get_settings
+
+
+def _numeric_date(claims: dict[str, Any], name: str) -> int | float:
+    """Return a NumericDate claim, rejecting bools and non-numeric values."""
+    value = claims[name]
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"Invalid {name} claim")
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError(f"Invalid {name} claim")
+    return value
 
 
 def _check_id_token_claims(
@@ -21,7 +34,14 @@ def _check_id_token_claims(
     expected_nonce: str | None = None,
     now: int | None = None,
 ) -> None:
-    """Validate standard ID-token claims (signature is checked by jwt.decode)."""
+    """Validate standard ID-token claims (signature is checked by jwt.decode).
+
+    joserfc's ``jwt.decode`` verifies the signature but does not validate
+    the NumericDate claims (unlike the previous library's
+    ``claims.validate()``), so ``exp``/``iat``/``nbf`` are enforced here:
+    ``exp`` is required, and any present NumericDate must be an int or
+    float (never a bool or a numeric string).
+    """
     if claims.get("iss") != issuer:
         raise ValueError("Invalid issuer")
 
@@ -30,11 +50,19 @@ def _check_id_token_claims(
     if client_id not in audiences:
         raise ValueError("Invalid audience")
 
-    exp = claims.get("exp")
-    if exp is not None:
-        current = now if now is not None else int(time.time())
-        if int(exp) <= current:
-            raise ValueError("ID token expired")
+    current = now if now is not None else int(time.time())
+
+    if "exp" not in claims:
+        raise ValueError("ID token missing exp claim")
+    exp = _numeric_date(claims, "exp")
+    if exp <= current:
+        raise ValueError("ID token expired")
+
+    if "nbf" in claims and _numeric_date(claims, "nbf") > current:
+        raise ValueError("ID token not yet valid")
+
+    if "iat" in claims and _numeric_date(claims, "iat") > current:
+        raise ValueError("ID token iat is in the future")
 
     if expected_nonce is not None and claims.get("nonce") != expected_nonce:
         raise ValueError("Invalid nonce")
@@ -178,12 +206,34 @@ class OIDCClient:
     ) -> dict[str, Any]:
         """Validate ID token signature (via JWKS) and standard claims."""
         jwks = await self.get_jwks()
-        key = JsonWebKey.import_key_set(jwks)
+        if not (jwks.get("keys") or []):
+            raise ValueError("OIDC provider JWKS has no keys")
+        try:
+            # import_key_set skips entries with unknown kty (RFC 7517 §5).
+            key_set = jwk.KeySet.import_key_set(cast(KeySetSerialization, jwks))
+        except MissingKeyError as exc:
+            raise ValueError("OIDC provider JWKS has no keys") from exc
 
-        claims = jwt.decode(id_token, key)  # signature/header verification
-        claims.validate()  # authlib exp/nbf/iat sanity
-
-        result = dict(claims)
+        token = jwt.decode(
+            id_token,
+            key_set,
+            algorithms=[
+                "HS256",
+                "HS384",
+                "HS512",
+                "RS256",
+                "RS384",
+                "RS512",
+                "PS256",
+                "PS384",
+                "PS512",
+                "ES256",
+                "ES384",
+                "ES512",
+                "EdDSA",
+            ],
+        )  # signature/header check; explicit allowlist excludes "none"
+        result = dict(token.claims)
         _check_id_token_claims(
             result,
             issuer=self.issuer,
